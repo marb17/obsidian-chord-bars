@@ -277,8 +277,18 @@ function intervalsFor(quality) {
 }
 
 function parseChord(token) {
-  const m = token.match(CHORD_RE);
+  let raw = String(token).trim();
+  let forcedRoman = null;
+
+  const brMatch = raw.match(/\[([^\]]+)\]$/);
+  if (brMatch) {
+    forcedRoman = brMatch[1].trim();
+    raw = raw.slice(0, brMatch.index).trim();
+  }
+
+  const m = raw.match(/^([A-G])([#b♯♭]?)(.*?)(?:\/([A-G])([#b♯♭]?))?$/);
   if (!m) return { other: token };
+
   const rootAcc = normAcc(m[2]);
   const bassAcc = m[5] ? normAcc(m[6]) : null;
   return {
@@ -287,7 +297,7 @@ function parseChord(token) {
     quality: m[3],
     bassPc: m[4] ? accPc(m[4], m[5]) : null,
     bassAcc,
-    forcedRoman: m[7] ? m[7].trim() : null,
+    forcedRoman,
     flat: rootAcc === "b" || bassAcc === "b",
   };
 }
@@ -522,7 +532,11 @@ class ChordBlock extends MarkdownRenderChild {
 
   renderChord(parent, c, activeKey = null) {
     const el = parent.createSpan({ cls: "cb-chord" });
-    if (c.other !== undefined) { el.addClass("cb-other"); el.setText(c.other); return el; }
+    if (c.other !== undefined) {
+      el.addClass("cb-other");
+      el.setText(c.other);
+      return el;
+    }
 
     const bassText = c.bassPc !== null ? "/" + this.name(c.bassPc, c.bassAcc) : "";
     const qStyle = this.plugin.settings?.qualityStyle || DEFAULT_QUALITY_STYLE;
