@@ -5,7 +5,7 @@ const { Plugin, PluginSettingTab, Setting, MarkdownRenderChild, Notice, requestU
 //   | F# | B Bmaj7 | D#m |  -> one row of bars (outer pipes optional)
 //   %                      -> repeat previous bar
 //   x2 at end of row       -> play the row twice
-//   // text                -> note
+//   // text                -> note / // mod: G -> modulation
 //   time: 3/4              -> beats per bar (default 4/4)
 // Frontmatter: key, bpm
 
@@ -13,6 +13,7 @@ const NOTE_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 const NOTE_NAMES = ["C", "D", "E", "F", "G", "A", "B"];
 const SHARPS = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 const FLATS = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"];
+
 const DEFAULT_NOTE_ACC = { C: "#", D: "#", E: "b", F: "#", G: "#", A: "#", B: "b" };
 const ACC_MODES = ["flat", "sharp", "written", "default"];
 const ACC_MODE_LABELS = {
@@ -21,52 +22,6 @@ const ACC_MODE_LABELS = {
   written: "Force Written",
   default: "Force Default",
 };
-// Matches optional accidental on root/bass + optional [ForcedRomanNumeral] at the end
-const CHORD_RE = /^([A-G])([#b♯♭]?)(.*?)(?:\/([A-G])([#b♯♭]?))?(?:\[([^\]]+)\])?$/;
-const KEY_RE = /^([A-G])([#b♯♭]?)\s*(m|min|minor)?$/i;
-const MAJOR_SCALE_PC = [0, 2, 4, 5, 7, 9, 11];
-const MINOR_SCALE_PC = [0, 2, 3, 5, 7, 8, 10];
-const RN_MAJOR = ["I", "ii", "iii", "IV", "V", "vi", "vii°"];
-const RN_MINOR = ["i", "ii°", "III", "iv", "v", "VI", "VII"];
-
-function parseKeySpec(spec) {
-  if (!spec) return null;
-  const m = String(spec).trim().match(KEY_RE);
-  if (!m) return null;
-  const pc = accPc(m[1], m[2]);
-  const isMinor = !!m[3];
-  return { pc, isMinor };
-}
-
-function autoRoman(pc, quality, keySpec) {
-  if (!keySpec || pc === null || pc === undefined) return "";
-  const p = ((pc % 12) + 12) % 12;
-  const scale = keySpec.isMinor ? MINOR_SCALE_PC : MAJOR_SCALE_PC;
-  const labels = keySpec.isMinor ? RN_MINOR : RN_MAJOR;
-  const idx = scale.indexOf((p - keySpec.pc + 12) % 12);
-  const q = quality || "";
-  const isMinChord = /^(min|mi|m|-)(?![aA]j)/.test(q);
-  const isDimChord = /^dim|^°/.test(q);
-  const isAugChord = /^aug|\+/.test(q);
-  const ext = q.replace(/^(min|mi|m|-|dim|°|aug|\+)/i, "");
-
-  if (idx >= 0) {
-    let base = labels[idx].replace(/°$/, "");
-    if (isMinChord) base = base.toLowerCase();
-    else if (!isDimChord) base = base.toUpperCase();
-    const suffix = isDimChord ? "°" : isAugChord ? "+" : "";
-    return base + suffix + ext;
-  }
-
-  // Chromatic fallback (e.g. bVII, #IV)
-  const flatIdx = scale.indexOf((p + 1 - keySpec.pc + 12) % 12);
-  if (flatIdx >= 0) {
-    let base = labels[flatIdx].replace(/°$/, "");
-    base = isMinChord ? base.toLowerCase() : base.toUpperCase();
-    return "♭" + base + ext;
-  }
-  return "";
-}
 
 const DEFAULT_QUALITY_STYLE = {
   maj: "auto",     // "auto" | "maj" | "M" | "Δ"
@@ -75,60 +30,18 @@ const DEFAULT_QUALITY_STYLE = {
   halfDim: "auto", // "auto" | "m7b5" | "ø"
   aug: "auto",     // "auto" | "aug" | "+"
 };
+
 const DEFAULT_SIZING = {
   blockScale: 1.0,
   textScale: 1.0,
 };
 
-function formatQuality(quality, style = DEFAULT_QUALITY_STYLE) {
-  if (!quality) return "";
-  let q = quality;
-  const majMode = style?.maj || "auto";
-  const minMode = style?.minor || "auto";
-  const dimMode = style?.dim || "auto";
-  const halfDimMode = style?.halfDim || "auto";
-  const augMode = style?.aug || "auto";
-
-  // Half-diminished (handle before minor/dim so m7b5 / ø7 don't get partially mangled)
-  if (halfDimMode === "ø") {
-    q = q.replace(/m7\(?(?:b5|-5)\)?/g, (m) => "ø" + m.replace(/^m7\(?(?:b5|-5)\)?/, ""));
-    q = q.replace(/^ø(?!7)/, "ø7");
-  } else if (halfDimMode === "m7b5") {
-    q = q.replace(/^ø7?/, "m7b5");
-  }
-
-  // Diminished
-  if (dimMode === "°") {
-    q = q.replace(/dim(7)?/g, (_, d) => "°" + (d || ""));
-  } else if (dimMode === "dim") {
-    q = q.replace(/°(7)?/g, (_, d) => "dim" + (d || ""));
-  }
-
-  // Augmented (avoid matching #5 / +5 / #11 / +11 extensions)
-  if (augMode === "+") {
-    q = q.replace(/aug/g, "+");
-  } else if (augMode === "aug") {
-    q = q.replace(/(?<![0-9#b♯♭(])\+(?![0-9])/g, "aug");
-  }
-
-  // Major
-  if (majMode === "maj") {
-    q = q.replace(/Δ/g, "maj").replace(/(?<!m|ma|M)maj/g, "maj");
-  } else if (majMode === "M") {
-    q = q.replace(/Δ|maj/g, "M");
-  } else if (majMode === "Δ") {
-    q = q.replace(/maj/g, "Δ");
-  }
-
-  // Minor (avoid matching maj, m7b5 already handled, and -5/-9/-13 alterations)
-  if (minMode === "m") {
-    q = q.replace(/^(?:min|mi)(?![aA]j)/, "m").replace(/(?<![a-zA-Z0-9#b♯♭])-(?![0-9])/g, "m");
-  } else if (minMode === "-") {
-    q = q.replace(/^(?:min|mi|m)(?![aA]j|7b5)/, "-");
-  }
-
-  return q;
-}
+const CHORD_RE = /^([A-G])([#b♯♭]?)(.*?)(?:\/([A-G])([#b♯♭]?))?(?:\[([^\]]+)\])?$/;
+const KEY_RE = /^([A-G])([#b♯♭]?)\s*(m|min|minor)?$/i;
+const MAJOR_SCALE_PC = [0, 2, 4, 5, 7, 9, 11];
+const MINOR_SCALE_PC = [0, 2, 3, 5, 7, 8, 10];
+const RN_MAJOR = ["I", "ii", "iii", "IV", "V", "vi", "vii°"];
+const RN_MINOR = ["i", "ii°", "III", "iv", "v", "VI", "VII"];
 
 // Chord templates for the piano, most common first.
 const DETECT = [
@@ -178,6 +91,98 @@ function accPc(letter, acc) {
   return (NOTE_PC[letter] + (n === "#" ? 1 : n === "b" ? -1 : 0) + 12) % 12;
 }
 
+function formatQuality(quality, style = DEFAULT_QUALITY_STYLE) {
+  if (!quality) return "";
+  let q = quality;
+  const majMode = style?.maj || "auto";
+  const minMode = style?.minor || "auto";
+  const dimMode = style?.dim || "auto";
+  const halfDimMode = style?.halfDim || "auto";
+  const augMode = style?.aug || "auto";
+
+  // 1. Half-diminished (m7b5 / m7(b5) / m7-5 / ø / ø7)
+  if (halfDimMode === "ø") {
+    q = q.replace(/m7\(?[b-]5\)?/g, (match) => {
+      const rest = match.replace(/^m7\(?[b-]5\)?/, "");
+      return "ø" + rest;
+    });
+    q = q.replace(/ø(?![0-9])/, "ø7");
+  } else if (halfDimMode === "m7b5") {
+    q = q.replace(/ø7?/, "m7b5");
+  }
+
+  // 2. Diminished (dim / dim7 / ° / °7)
+  if (dimMode === "°") {
+    q = q.replace(/dim(7)?/g, (_, d) => "°" + (d || ""));
+  } else if (dimMode === "dim") {
+    q = q.replace(/°(7)?/g, (_, d) => "dim" + (d || ""));
+  }
+
+  // 3. Augmented (aug / +) — avoid touching #5 / +5 / #11 / +11 alterations
+  if (augMode === "+") {
+    q = q.replace(/aug/g, "+");
+  } else if (augMode === "aug") {
+    q = q.replace(/([a-zA-Z0-9)\]♯♭])\+(?![0-9])/g, "$1aug");
+    q = q.replace(/^\+(?![0-9])/, "aug");
+  }
+
+  // 4. Major (maj7, maj9, maj, M7, Δ7, etc.)
+  if (majMode === "maj") {
+    q = q.replace(/Δ/g, "maj");
+    q = q.replace(/(^|[^a-zA-Z])M(?=(?:7|9|11|13|6|\(|$))/g, "$1maj");
+  } else if (majMode === "M") {
+    q = q.replace(/maj|Δ/g, "M");
+  } else if (majMode === "Δ") {
+    q = q.replace(/maj/g, "Δ");
+  }
+
+  // 5. Minor (m / - / min) — preserve m7b5 when halfDim is m7b5; do not turn maj into min
+  if (minMode === "m") {
+    q = q.replace(/^(?:min|mi)(?![aA]j)/, "m");
+    q = q.replace(/(^|[^a-zA-Z0-9#b♯♭])-(?![0-9])/g, "$1m");
+  } else if (minMode === "-") {
+    q = q.replace(/^(?:min|mi|m)(?![aA]j|7b5)/, "-");
+  }
+
+  return q;
+}
+
+function parseKeySpec(spec) {
+  if (!spec) return null;
+  const m = String(spec).trim().match(KEY_RE);
+  if (!m) return null;
+  return { pc: accPc(m[1], m[2]), isMinor: !!m[3] };
+}
+
+function autoRoman(pc, quality, keySpec) {
+  if (!keySpec || pc === null || pc === undefined) return "";
+  const p = ((pc % 12) + 12) % 12;
+  const scale = keySpec.isMinor ? MINOR_SCALE_PC : MAJOR_SCALE_PC;
+  const labels = keySpec.isMinor ? RN_MINOR : RN_MAJOR;
+  const idx = scale.indexOf((p - keySpec.pc + 12) % 12);
+  const q = quality || "";
+  const isMinChord = /^(min|mi|m|-)(?![aA]j)/.test(q);
+  const isDimChord = /^dim|^°/.test(q);
+  const isAugChord = /^aug|\+/.test(q);
+  const ext = q.replace(/^(min|mi|m|-|dim|°|aug|\+)/i, "");
+
+  if (idx >= 0) {
+    let base = labels[idx].replace(/°$/, "");
+    if (isMinChord) base = base.toLowerCase();
+    else if (!isDimChord) base = base.toUpperCase();
+    const suffix = isDimChord ? "°" : isAugChord ? "+" : "";
+    return base + suffix + ext;
+  }
+
+  const flatIdx = scale.indexOf((p + 1 - keySpec.pc + 12) % 12);
+  if (flatIdx >= 0) {
+    let base = labels[flatIdx].replace(/°$/, "");
+    base = isMinChord ? base.toLowerCase() : base.toUpperCase();
+    return "♭" + base + ext;
+  }
+  return "";
+}
+
 // Chord quality → semitones above the root. Understands extensions and alterations in
 // the usual spellings: 7(b9), 7b9, 7(9-), 7-9, maj7(#11), 7(11+), m7b5, ø, 6/9, add9, sus4, no3…
 const DEGREE = { 5: 7, 9: 14, 11: 17, 13: 21 };
@@ -196,13 +201,12 @@ function intervalsFor(quality) {
   else if ((m = q.match(/^dim/))) { third = 3; fifth = 6; q = q.slice(3); if (q.startsWith("7")) { seventh = 9; q = q.slice(1); } }
   else if ((m = q.match(/^(aug|\+)(?![59])/))) { fifth = 8; q = q.slice(m[0].length); }
 
-  // 13 implies 9 (and 11 only on minor chords: a natural 11 clashes with a major 3rd)
   const upTo = (n) => { for (const d of [9, 11, 13]) if (d <= n && !(d === 11 && n === 13 && third === 4)) ext.add(DEGREE[d]); };
   while (q.length) {
-    if ((m = q.match(/^(?:(b|-)(5|9|13)|(13|11|9|5)(b|-))/))) {          // flattened: b9, -9, 9-
+    if ((m = q.match(/^(?:(b|-)(5|9|13)|(13|11|9|5)(b|-))/))) {
       const d = m[2] || m[3];
       alt.set(+d, DEGREE[d] - 1);
-    } else if ((m = q.match(/^(?:(#|\+)(5|9|11)|(11|9|5)(#|\+))/))) {   // sharpened: #11, +11, 11+
+    } else if ((m = q.match(/^(?:(#|\+)(5|9|11)|(11|9|5)(#|\+))/))) {
       const d = m[2] || m[3];
       alt.set(+d, DEGREE[d] + 1);
     } else if ((m = q.match(/^(maj|Maj|MAJ|ma|M)(13|11|9|7)?/))) {
@@ -220,7 +224,7 @@ function intervalsFor(quality) {
       ext.add(base + (m[1] === "b" ? -1 : m[1] === "#" ? 1 : 0));
     } else if ((m = q.match(/^(no|omit)(3|5)/))) { if (m[2] === "3") no3 = true; else no5 = true; }
     else if ((m = q.match(/^alt/))) { seventh ??= 10; alt.set(9, 13); alt.set(5, 8); }
-    else m = [q[0]]; // unknown character: skip it
+    else m = [q[0]];
     q = q.slice(m[0].length);
   }
 
@@ -330,8 +334,7 @@ class ChordBlock extends MarkdownRenderChild {
     this.notes = [];
     this.octave = 3;
     this.target = null;
-    this.startAt = null; // { line, bar } where Play begins
-    // Survive re-renders caused by editing the block.
+    this.startAt = null;
     Object.assign(this, plugin.ui.get(this.uiKey()) || {});
     this.syncFlatsFlag();
     if (!["chords", "roman"].includes(this.displayMode)) this.displayMode = "chords";
@@ -397,7 +400,6 @@ class ChordBlock extends MarkdownRenderChild {
     el.empty();
     const root = el.createDiv({ cls: "cb-sheet" });
     this.sheetEl = root;
-    // keep the editor from reacting to clicks and drags inside the block
     for (const evt of ["mousedown", "click", "dragstart", "dragover", "dragenter", "drop"]) {
       root.addEventListener(evt, (e) => e.stopPropagation());
     }
@@ -439,6 +441,8 @@ class ChordBlock extends MarkdownRenderChild {
         const grid = row.createDiv({ cls: "cb-grid" });
         item.bars.forEach((bar) => {
           const bEl = grid.createDiv({ cls: "cb-bar" });
+          bEl.style.minWidth = `${Math.round(64 * blockScale)}px`;
+          bEl.style.padding = `${Math.round(6 * blockScale)}px ${Math.round(10 * blockScale)}px`;
           bar.el = bEl;
           bar.chordEls = [];
           if (this.isStart(bar)) bEl.addClass("is-start");
@@ -465,8 +469,6 @@ class ChordBlock extends MarkdownRenderChild {
           });
           this.dropZone(bEl, { line: bar.line, bar: bar.idx });
           this.barEls.push(bEl);
-          bEl.style.minWidth = `${Math.round(64 * blockScale)}px`;
-          bEl.style.padding = `${Math.round(6 * blockScale)}px ${Math.round(10 * blockScale)}px`;
         });
         if (item.bars.length) {
           item.bars[item.bars.length - 1].el?.addClass("is-last");
@@ -581,7 +583,7 @@ class ChordBlock extends MarkdownRenderChild {
     ).setAttr("title", "Switch between chord names and Roman numerals");
 
     if (this.plugin.openSettings) {
-      this.button(g3, "settings", "Configure default sharps/flats", () => this.plugin.openSettings())
+      this.button(g3, "settings", "Configure settings", () => this.plugin.openSettings())
         .addClass("cb-acc-settings");
     }
 
@@ -594,7 +596,6 @@ class ChordBlock extends MarkdownRenderChild {
     }
   }
 
-  // Changes apply to playback immediately: the scheduler reads this.bpm for every new event.
   setBpm(v, updateInput = true) {
     this.bpm = Math.min(300, Math.max(30, Math.round(v)));
     if (updateInput && this.bpmInput) this.bpmInput.value = String(this.bpm);
@@ -603,7 +604,6 @@ class ChordBlock extends MarkdownRenderChild {
     this.saveTimer = window.setTimeout(() => this.saveBpm(), 1500);
   }
 
-  // Tap tempo: average of the last taps; a pause of 2 s starts over.
   tap() {
     const now = performance.now();
     if (!this.taps || now - this.taps[this.taps.length - 1] > 2000) this.taps = [];
@@ -620,15 +620,12 @@ class ChordBlock extends MarkdownRenderChild {
   }
 
   async saveBpm() {
-    // Writing the file can re-render the block, so wait until playback stops.
     if (this.playing || !this.dirty) return;
     this.dirty = false;
     window.clearTimeout(this.saveTimer);
     const file = this.plugin.app.vault.getAbstractFileByPath(this.sourcePath);
     if (file) await this.plugin.app.fileManager.processFrontMatter(file, (fm) => { fm.bpm = this.bpm; });
   }
-
-  // ---- drag & drop ----
 
   makeDraggable(el, bar, j) {
     el.draggable = true;
@@ -650,7 +647,6 @@ class ChordBlock extends MarkdownRenderChild {
     this.containerEl.querySelectorAll(".is-drop, .drop-before, .drop-after").forEach((x) => x.removeClass("is-drop", "drop-before", "drop-after"));
   }
 
-  // where: { line, bar, pos } | { line, newBar: true } | { trash: true }
   dropZone(el, where) {
     el.addEventListener("dragover", (e) => {
       if (!this.drag) return;
@@ -709,7 +705,6 @@ class ChordBlock extends MarkdownRenderChild {
       else dst.splice(to.pos, 0, chord);
     }
 
-    // a bar emptied by the move disappears, and so does an emptied row
     if (!copy && !src.length && !(to.line === from.line && to.bar === from.bar)) {
       const r = row(from.line);
       r.bars.splice(r.bars.indexOf(src), 1);
@@ -725,8 +720,6 @@ class ChordBlock extends MarkdownRenderChild {
     this.saveUi();
     await this.writeSource(lines.join("\n"));
   }
-
-  // ---- piano / chord finder ----
 
   renderPiano(root) {
     const panel = root.createDiv({ cls: "cb-piano", attr: { tabindex: "0" } });
@@ -838,7 +831,6 @@ class ChordBlock extends MarkdownRenderChild {
     [...this.notes].sort((a, b) => a - b).forEach((n, i) => this.plugin.tone(n, ctx.currentTime, 1.6, i === 0 ? 0.2 : 0.12, this.plugin.master, i));
   }
 
-  // Chord names that match the selected notes, best first. Pitches are as heard (already transposed).
   detect() {
     if (!this.notes.length) return [];
     const sorted = [...this.notes].sort((a, b) => a - b);
@@ -855,7 +847,6 @@ class ChordBlock extends MarkdownRenderChild {
     }
     if (!out.length && pcs.length === 1) out.push({ root: bass, quality: "", bassPc: null, single: true, score: 0 });
     out.sort((a, b) => a.score - b.score);
-    // canonical text as it will be written in the note (in the original key)
     for (const f of out) f.text = this.chordText(f);
     return out;
   }
@@ -886,7 +877,6 @@ class ChordBlock extends MarkdownRenderChild {
     return this.song.sections.flatMap((s) => s.items).filter((i) => i.bars).flatMap((i) => i.bars);
   }
 
-  // Edit the block's source and write it back to the note.
   async addChord(inBar) {
     const f = this.found;
     if (!f || f.single) return;
@@ -900,7 +890,6 @@ class ChordBlock extends MarkdownRenderChild {
     }
 
     if (!t) {
-      // no bars yet
       while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
       lines.push(`| ${chord} |`);
       this.target = { line: lines.length - 1, bar: 0 };
@@ -979,7 +968,6 @@ class ChordBlock extends MarkdownRenderChild {
     return seq;
   }
 
-  // Events of one bar, in beats: chord onsets and metronome clicks.
   barEvents(bar) {
     const beats = this.song.beats;
     const n = bar.chords.length;
@@ -995,7 +983,6 @@ class ChordBlock extends MarkdownRenderChild {
     return !!this.startAt && this.startAt.line === bar.line && this.startAt.bar === bar.idx;
   }
 
-  // Set the start point (null = beginning) and play from it; also jumps there while playing.
   playFrom(bar) {
     this.startAt = bar ? { line: bar.line, bar: bar.idx } : null;
     if (this.playing) this.stop();
@@ -1034,7 +1021,7 @@ class ChordBlock extends MarkdownRenderChild {
         p.barIdx++;
         if (p.barIdx >= p.seq.length) {
           if (!this.loop) { this.at(p, p.time, () => this.stop()); window.clearInterval(p.interval); return; }
-          p.barIdx = p.from; // loop back to the start point
+          p.barIdx = p.from;
         }
         p.events = this.barEvents(p.seq[p.barIdx]);
         p.evIdx = 0;
@@ -1108,12 +1095,12 @@ class ChordBarsSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Major quality style")
-      .setDesc("Force how major chords/extensions display.")
+      .setDesc("Force how major / maj7 / maj9 spellings display.")
       .addDropdown((dd) => {
         dd.addOption("auto", "Keep written")
-          .addOption("maj", "maj")
-          .addOption("M", "M")
-          .addOption("Δ", "Δ (triangle)")
+          .addOption("maj", "maj (e.g. maj7)")
+          .addOption("M", "M (e.g. M7)")
+          .addOption("Δ", "Δ (e.g. Δ7)")
           .setValue(this.plugin.settings.qualityStyle.maj || "auto")
           .onChange(async (val) => {
             this.plugin.settings.qualityStyle.maj = val;
@@ -1127,8 +1114,8 @@ class ChordBarsSettingTab extends PluginSettingTab {
       .setDesc("Force how minor chords display.")
       .addDropdown((dd) => {
         dd.addOption("auto", "Keep written")
-          .addOption("m", "m")
-          .addOption("-", "- (minus)")
+          .addOption("m", "m (e.g. m7)")
+          .addOption("-", "- (e.g. -7)")
           .setValue(this.plugin.settings.qualityStyle.minor || "auto")
           .onChange(async (val) => {
             this.plugin.settings.qualityStyle.minor = val;
@@ -1142,8 +1129,8 @@ class ChordBarsSettingTab extends PluginSettingTab {
       .setDesc("Force how diminished chords display.")
       .addDropdown((dd) => {
         dd.addOption("auto", "Keep written")
-          .addOption("dim", "dim")
-          .addOption("°", "° (circle)")
+          .addOption("dim", "dim (e.g. dim7)")
+          .addOption("°", "° (e.g. °7)")
           .setValue(this.plugin.settings.qualityStyle.dim || "auto")
           .onChange(async (val) => {
             this.plugin.settings.qualityStyle.dim = val;
@@ -1158,7 +1145,7 @@ class ChordBarsSettingTab extends PluginSettingTab {
       .addDropdown((dd) => {
         dd.addOption("auto", "Keep written")
           .addOption("m7b5", "m7b5")
-          .addOption("ø", "ø (slashed circle)")
+          .addOption("ø", "ø (e.g. ø7)")
           .setValue(this.plugin.settings.qualityStyle.halfDim || "auto")
           .onChange(async (val) => {
             this.plugin.settings.qualityStyle.halfDim = val;
@@ -1268,9 +1255,19 @@ module.exports = class ChordBarsPlugin extends Plugin {
   async onload() {
     const saved = await this.loadData();
     this.settings = Object.assign(
-      { instrument: "piano", defaultAccMode: "auto", defaultAcc: { ...DEFAULT_NOTE_ACC } },
+      {
+        instrument: "piano",
+        defaultAccMode: "auto",
+        defaultAcc: { ...DEFAULT_NOTE_ACC },
+        qualityStyle: { ...DEFAULT_QUALITY_STYLE },
+        sizing: { ...DEFAULT_SIZING },
+      },
       saved || {},
-      { defaultAcc: Object.assign({ ...DEFAULT_NOTE_ACC }, saved?.defaultAcc || {}) }
+      {
+        defaultAcc: Object.assign({ ...DEFAULT_NOTE_ACC }, saved?.defaultAcc || {}),
+        qualityStyle: Object.assign({ ...DEFAULT_QUALITY_STYLE }, saved?.qualityStyle || {}),
+        sizing: Object.assign({ ...DEFAULT_SIZING }, saved?.sizing || {}),
+      }
     );
     this.ksCache = new Map();
     this.ui = new Map();
@@ -1306,7 +1303,6 @@ module.exports = class ChordBarsPlugin extends Plugin {
   audio() {
     if (!this.ctx) {
       this.ctx = new AudioContext();
-      // limiter so stacked notes never clip
       this.master = this.ctx.createDynamicsCompressor();
       this.master.threshold.value = -10;
       this.master.ratio.value = 8;
@@ -1316,7 +1312,6 @@ module.exports = class ChordBarsPlugin extends Plugin {
     return this.ctx;
   }
 
-  // One note. `index` is the note's position in the chord (0 = bass), used for strumming.
   tone(midi, t, dur, vol, dest, index = 0) {
     const f = 440 * Math.pow(2, (midi - 69) / 12);
     const fn = {
@@ -1347,10 +1342,6 @@ module.exports = class ChordBarsPlugin extends Plugin {
     o.start(t); o.stop(end + 0.05);
   }
 
-  // ---- Soft Piano: real grand piano samples (Salamander) in ./samples ----
-
-  // Sample sets live in the plugin folder as "<Note><octave>.mp3" (e.g. Cs3.mp3). Missing files
-  // (fresh install, phone, synced vault) are downloaded once from the original source and kept.
   loadSamples(set) {
     this.sampleSets ??= {};
     if (this.sampleSets[set]) return this.sampleSets[set].ready;
@@ -1379,12 +1370,11 @@ module.exports = class ChordBarsPlugin extends Plugin {
     })().catch((e) => {
       console.error(`Chord Bars: could not load ${set} samples`, e);
       new Notice(`Chord Bars: couldn't load ${INSTRUMENTS[set]} sounds. Check your connection and try again.`);
-      delete this.sampleSets[set]; // allow a retry
+      delete this.sampleSets[set];
     }).finally(() => notice?.hide());
     return s.ready;
   }
 
-  // Play the nearest sample, pitch-shifted to `midi`. Returns false if the set isn't ready yet.
   sample(set, midi, st, dur, vol, release) {
     const s = this.sampleSets?.[set];
     if (!s?.loaded) { this.loadSamples(set); return false; }
@@ -1404,7 +1394,6 @@ module.exports = class ChordBarsPlugin extends Plugin {
     return g;
   }
 
-  // Long, soft room reverb built from decaying noise.
   reverb() {
     if (this.reverbIn) return this.reverbIn;
     const ctx = this.audio();
@@ -1426,21 +1415,19 @@ module.exports = class ChordBarsPlugin extends Plugin {
   }
 
   softpiano(f, t, dur, vol, dest, index, midi) {
-    // played gently: a little looser in time and velocity, darker tone, slow damper
     const st = t + index * 0.012 + Math.random() * 0.006;
     const g = this.sample("softpiano", midi, st, dur, vol * 3.2 * (0.88 + Math.random() * 0.12), 0.35);
-    if (!g) return this.piano(f, t, dur, vol, dest); // until the samples are decoded
+    if (!g) return this.piano(f, t, dur, vol, dest);
     const lp = this.audio().createBiquadFilter();
     lp.type = "lowpass"; lp.frequency.value = 2600; lp.Q.value = 0.3;
     g.connect(lp); lp.connect(dest); lp.connect(this.reverb());
   }
 
-  // Steel-string acoustic, strummed down with a natural spread.
   acguitar(f, t, dur, vol, dest, index, midi) {
-    while (midi < 40) midi += 12; // nothing below low E
+    while (midi < 40) midi += 12;
     const st = t + index * 0.028 + Math.random() * 0.008;
     const g = this.sample("acguitar", midi, st, dur - index * 0.028, vol * 2.6 * (0.85 + Math.random() * 0.15), 0.12);
-    if (!g) return this.guitar(f, t, dur, vol, dest, index); // until the samples are decoded
+    if (!g) return this.guitar(f, t, dur, vol, dest, index);
     g.connect(dest);
     const send = this.audio().createGain();
     send.gain.value = 0.5;
@@ -1455,7 +1442,6 @@ module.exports = class ChordBarsPlugin extends Plugin {
     g.gain.linearRampToValueAtTime(vol * 1.3, t + 0.005);
     g.gain.exponentialRampToValueAtTime(vol * 0.5, t + 0.25);
     g.gain.exponentialRampToValueAtTime(0.0001, t + len);
-    // damper: cut the note when the chord changes
     g.gain.setTargetAtTime(0.0001, t + dur, 0.06);
     const lp = ctx.createBiquadFilter();
     lp.type = "lowpass";
@@ -1467,7 +1453,6 @@ module.exports = class ChordBarsPlugin extends Plugin {
     this.osc("triangle", f, t, t + len, lp, 0.3, 4);
   }
 
-  // Karplus-Strong plucked string, strummed low → high.
   guitar(f, t, dur, vol, dest, index) {
     const ctx = this.audio();
     const key = Math.round(f * 10);
@@ -1509,7 +1494,6 @@ module.exports = class ChordBarsPlugin extends Plugin {
     g.gain.exponentialRampToValueAtTime(vol * 0.4, t + 0.5);
     g.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(dur, 0.3));
     g.connect(dest);
-    // FM tine: modulator at 14x decays fast for the bell attack
     const car = ctx.createOscillator(); car.frequency.value = f;
     const mod = ctx.createOscillator(); mod.frequency.value = f * 14;
     const mg = ctx.createGain();
