@@ -36,7 +36,7 @@ const DEFAULT_SIZING = {
   textScale: 1.0,
 };
 
-const CHORD_RE = /^([A-G])([#b♯♭]?)(.*?)(?:\/([A-G])([#b♯♭]?))?(?:\[([^\]]+)\])?$/;
+const CHORD_RE = /^([A-G])([#b♯♭]?)([^\s/[\]]*?)(?:\/([A-G])([#b♯♭]?))?(?:\[([^\]]+)\])?$/;
 const KEY_RE = /^([A-G])([#b♯♭]?)\s*(m|min|minor)?$/i;
 const MAJOR_SCALE_PC = [0, 2, 4, 5, 7, 9, 11];
 const MINOR_SCALE_PC = [0, 2, 3, 5, 7, 8, 10];
@@ -529,7 +529,8 @@ class ChordBlock extends MarkdownRenderChild {
     const qText = formatQuality(c.quality, qStyle);
 
     if (this.displayMode === "roman") {
-      const rn = c.forcedRoman || autoRoman(c.pc + this.transpose, c.quality, activeKey, qStyle);
+      const rawRn = c.forcedRoman || autoRoman(c.pc + this.transpose, c.quality, activeKey, qStyle);
+      const rn = c.forcedRoman ? formatQuality(rawRn, qStyle) : rawRn;
       if (rn) {
         el.createSpan({ cls: "cb-roman", text: rn });
         if (bassText) el.createSpan({ cls: "cb-bass", text: bassText });
