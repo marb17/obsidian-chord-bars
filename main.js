@@ -180,7 +180,7 @@ function parseChord(token) {
     pc: accPc(m[1], m[2]),
     rootAcc,
     quality: m[3],
-    bassPc: m[5] ? accPc(m[5], m[6]) : null,
+    bassPc: m[4] ? accPc(m[4], m[5]) : null,
     bassAcc,
     forcedRoman: m[7] ? m[7].trim() : null,
     flat: rootAcc === "b" || bassAcc === "b",
@@ -260,7 +260,7 @@ class ChordBlock extends MarkdownRenderChild {
       ? prefMode
       : (this.song.usesFlats ? "flat" : "sharp");
     this.flats = this.accMode === "flat";
-    this.showRoman = true;
+    this.displayMode = "chords"; // "chords" | "roman"
     this.metronome = false;
     this.loop = false;
     this.playing = null;
@@ -272,6 +272,7 @@ class ChordBlock extends MarkdownRenderChild {
     // Survive re-renders caused by editing the block.
     Object.assign(this, plugin.ui.get(this.uiKey()) || {});
     this.syncFlatsFlag();
+    if (!["chords", "roman"].includes(this.displayMode)) this.displayMode = "chords";
   }
 
   uiKey() { return this.sourcePath + ":" + (this.lineStart ?? ""); }
@@ -283,8 +284,8 @@ class ChordBlock extends MarkdownRenderChild {
 
   saveUi() {
     this.syncFlatsFlag();
-    const { transpose, flats, accMode, showRoman, metronome, loop, pianoOpen, octave, target, focusPiano, startAt } = this;
-    this.plugin.ui.set(this.uiKey(), { transpose, flats, accMode, showRoman, metronome, loop, pianoOpen, octave, target, focusPiano, startAt });
+    const { transpose, flats, accMode, displayMode, metronome, loop, pianoOpen, octave, target, focusPiano, startAt } = this;
+    this.plugin.ui.set(this.uiKey(), { transpose, flats, accMode, displayMode, metronome, loop, pianoOpen, octave, target, focusPiano, startAt });
   }
 
   onload() {
@@ -410,13 +411,25 @@ class ChordBlock extends MarkdownRenderChild {
   renderChord(parent, c, activeKey = null) {
     const el = parent.createSpan({ cls: "cb-chord" });
     if (c.other !== undefined) { el.addClass("cb-other"); el.setText(c.other); return el; }
-    el.createSpan({ cls: "cb-root", text: this.name(c.pc, c.rootAcc) });
-    if (c.quality) el.createSpan({ cls: "cb-quality", text: c.quality });
-    if (c.bassPc !== null) el.createSpan({ cls: "cb-bass", text: "/" + this.name(c.bassPc, c.bassAcc) });
-    if (this.showRoman) {
+
+    const bassText = c.bassPc !== null ? "/" + this.name(c.bassPc, c.bassAcc) : "";
+
+    if (this.displayMode === "roman") {
       const rn = c.forcedRoman || autoRoman(c.pc + this.transpose, c.quality, activeKey);
-      if (rn) el.createSpan({ cls: "cb-roman", text: rn });
+      if (rn) {
+        el.createSpan({ cls: "cb-roman", text: rn });
+        if (bassText) el.createSpan({ cls: "cb-bass", text: bassText });
+      } else {
+        el.createSpan({ cls: "cb-root", text: this.name(c.pc, c.rootAcc) });
+        if (c.quality) el.createSpan({ cls: "cb-quality", text: c.quality });
+        if (bassText) el.createSpan({ cls: "cb-bass", text: bassText });
+      }
+    } else {
+      el.createSpan({ cls: "cb-root", text: this.name(c.pc, c.rootAcc) });
+      if (c.quality) el.createSpan({ cls: "cb-quality", text: c.quality });
+      if (bassText) el.createSpan({ cls: "cb-bass", text: bassText });
     }
+
     el.setAttr("title", "Click to hear");
     el.onclick = () => this.playChord(c);
     return el;
@@ -482,8 +495,17 @@ class ChordBlock extends MarkdownRenderChild {
       this.render();
     };
 
-    this.button(g3, null, "RN", () => { this.showRoman = !this.showRoman; this.render(); }, this.showRoman)
-      .setAttr("title", "Toggle Roman numerals");
+    const isRoman = this.displayMode === "roman";
+    this.button(
+      g3,
+      null,
+      isRoman ? "Roman" : "Chords",
+      () => {
+        this.displayMode = isRoman ? "chords" : "roman";
+        this.render();
+      },
+      isRoman
+    ).setAttr("title", "Switch between chord names and Roman numerals");
 
     if (this.plugin.openSettings) {
       this.button(g3, "settings", "Configure default sharps/flats", () => this.plugin.openSettings())
