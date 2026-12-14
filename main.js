@@ -93,7 +93,7 @@ function accPc(letter, acc) {
 
 function formatQuality(quality, style = DEFAULT_QUALITY_STYLE) {
   if (!quality) return "";
-  let q = quality;
+  let q = String(quality);
   const majMode = style?.maj || "auto";
   const minMode = style?.minor || "auto";
   const dimMode = style?.dim || "auto";
@@ -118,7 +118,7 @@ function formatQuality(quality, style = DEFAULT_QUALITY_STYLE) {
     q = q.replace(/°(7)?/g, (_, d) => "dim" + (d || ""));
   }
 
-  // 3. Augmented (aug / +) — avoid touching #5 / +5 / #11 / +11 alterations
+  // 3. Augmented (aug / +) without touching #5 / +5 / #11 / +11
   if (augMode === "+") {
     q = q.replace(/aug/g, "+");
   } else if (augMode === "aug") {
@@ -133,10 +133,10 @@ function formatQuality(quality, style = DEFAULT_QUALITY_STYLE) {
   } else if (majMode === "M") {
     q = q.replace(/maj|Δ/g, "M");
   } else if (majMode === "Δ") {
-    q = q.replace(/maj/g, "Δ");
+    q = q.replace(/maj|M(?=(?:7|9|11|13|6|\(|$))/g, "Δ");
   }
 
-  // 5. Minor (m / - / min) — preserve m7b5 when halfDim is m7b5; do not turn maj into min
+  // 5. Minor (m / - / min) without touching maj or m7b5
   if (minMode === "m") {
     q = q.replace(/^(?:min|mi)(?![aA]j)/, "m");
     q = q.replace(/(^|[^a-zA-Z0-9#b♯♭])-(?![0-9])/g, "$1m");
@@ -154,32 +154,71 @@ function parseKeySpec(spec) {
   return { pc: accPc(m[1], m[2]), isMinor: !!m[3] };
 }
 
-function autoRoman(pc, quality, keySpec) {
+function autoRoman(pc, quality, keySpec, qualityStyle = DEFAULT_QUALITY_STYLE) {
   if (!keySpec || pc === null || pc === undefined) return "";
   const p = ((pc % 12) + 12) % 12;
   const scale = keySpec.isMinor ? MINOR_SCALE_PC : MAJOR_SCALE_PC;
   const labels = keySpec.isMinor ? RN_MINOR : RN_MAJOR;
   const idx = scale.indexOf((p - keySpec.pc + 12) % 12);
   const q = quality || "";
-  const isMinChord = /^(min|mi|m|-)(?![aA]j)/.test(q);
-  const isDimChord = /^dim|^°/.test(q);
-  const isAugChord = /^aug|\+/.test(q);
-  const ext = q.replace(/^(min|mi|m|-|dim|°|aug|\+)/i, "");
+
+  const isHalfDim = /^(?:m7\(?[b-]5\)?|ø7?)/.test(q);
+  const hasHalfDim7 = /^(?:m7\(?[b-]5\)?|ø7)/.test(q);
+  const isDimChord = !isHalfDim && /^(?:dim|°)/.test(q);
+  const hasDim7 = isDimChord && /^(?:dim7|°7)/.test(q);
+  const isMinChord = !isHalfDim && !isDimChord && /^(?:min|mi|m|-)(?![aA]j)/.test(q);
+  const isAugChord = /^(?:aug|\+)/.test(q);
+
+  let ext = q;
+  if (isHalfDim) {
+    ext = ext.replace(/^(?:m7\(?[b-]5\)?|ø7?)/, "");
+  } else if (isDimChord) {
+    ext = ext.replace(/^(?:dim7?|°7?)/, "");
+  } else if (isMinChord) {
+    ext = ext.replace(/^(?:min|mi|m|-)/i, "");
+  } else if (isAugChord) {
+    ext = ext.replace(/^(?:aug|\+)/i, "");
+  }
+
+  const formattedExt = formatQuality(ext, qualityStyle);
+
+  const buildRoman = (baseNumeral, accidentalPrefix = "") => {
+    let base = baseNumeral.replace(/°$/, "");
+    if (isMinChord || isHalfDim || isDimChord) {
+      base = base.toLowerCase();
+    } else {
+      base = base.toUpperCase();
+    }
+
+    let suffix = "";
+    if (isHalfDim) {
+      if (qualityStyle?.halfDim === "m7b5") {
+        suffix = hasHalfDim7 ? "m7b5" : "mb5";
+      } else {
+        suffix = hasHalfDim7 ? "ø7" : "ø";
+      }
+    } else if (isDimChord) {
+      if (qualityStyle?.dim === "dim") {
+        suffix = hasDim7 ? "dim7" : "dim";
+      } else {
+        suffix = hasDim7 ? "°7" : "°";
+      }
+    } else if (isAugChord) {
+      suffix = qualityStyle?.aug === "aug" ? "aug" : "+";
+    }
+
+    return `${accidentalPrefix}${base}${suffix}${formattedExt}`;
+  };
 
   if (idx >= 0) {
-    let base = labels[idx].replace(/°$/, "");
-    if (isMinChord) base = base.toLowerCase();
-    else if (!isDimChord) base = base.toUpperCase();
-    const suffix = isDimChord ? "°" : isAugChord ? "+" : "";
-    return base + suffix + ext;
+    return buildRoman(labels[idx], "");
   }
 
   const flatIdx = scale.indexOf((p + 1 - keySpec.pc + 12) % 12);
   if (flatIdx >= 0) {
-    let base = labels[flatIdx].replace(/°$/, "");
-    base = isMinChord ? base.toLowerCase() : base.toUpperCase();
-    return "♭" + base + ext;
+    return buildRoman(labels[flatIdx], "♭");
   }
+
   return "";
 }
 
@@ -193,7 +232,7 @@ function intervalsFor(quality) {
   if (q === "5") return [0, 7];
 
   let third = 4, fifth = 7, seventh = null;
-  const ext = new Set(), alt = new Map(); // alt: degree → new interval
+  const ext = new Set(), alt = new Map();
   let no3 = false, no5 = false;
 
   let m;
@@ -490,7 +529,7 @@ class ChordBlock extends MarkdownRenderChild {
     const qText = formatQuality(c.quality, qStyle);
 
     if (this.displayMode === "roman") {
-      const rn = c.forcedRoman || autoRoman(c.pc + this.transpose, c.quality, activeKey);
+      const rn = c.forcedRoman || autoRoman(c.pc + this.transpose, c.quality, activeKey, qStyle);
       if (rn) {
         el.createSpan({ cls: "cb-roman", text: rn });
         if (bassText) el.createSpan({ cls: "cb-bass", text: bassText });
