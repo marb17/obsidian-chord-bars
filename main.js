@@ -68,6 +68,68 @@ function autoRoman(pc, quality, keySpec) {
   return "";
 }
 
+const DEFAULT_QUALITY_STYLE = {
+  maj: "auto",     // "auto" | "maj" | "M" | "Δ"
+  minor: "auto",   // "auto" | "m" | "-"
+  dim: "auto",     // "auto" | "dim" | "°"
+  halfDim: "auto", // "auto" | "m7b5" | "ø"
+  aug: "auto",     // "auto" | "aug" | "+"
+};
+const DEFAULT_SIZING = {
+  blockScale: 1.0,
+  textScale: 1.0,
+};
+
+function formatQuality(quality, style = DEFAULT_QUALITY_STYLE) {
+  if (!quality) return "";
+  let q = quality;
+  const majMode = style?.maj || "auto";
+  const minMode = style?.minor || "auto";
+  const dimMode = style?.dim || "auto";
+  const halfDimMode = style?.halfDim || "auto";
+  const augMode = style?.aug || "auto";
+
+  // Half-diminished (handle before minor/dim so m7b5 / ø7 don't get partially mangled)
+  if (halfDimMode === "ø") {
+    q = q.replace(/m7\(?(?:b5|-5)\)?/g, (m) => "ø" + m.replace(/^m7\(?(?:b5|-5)\)?/, ""));
+    q = q.replace(/^ø(?!7)/, "ø7");
+  } else if (halfDimMode === "m7b5") {
+    q = q.replace(/^ø7?/, "m7b5");
+  }
+
+  // Diminished
+  if (dimMode === "°") {
+    q = q.replace(/dim(7)?/g, (_, d) => "°" + (d || ""));
+  } else if (dimMode === "dim") {
+    q = q.replace(/°(7)?/g, (_, d) => "dim" + (d || ""));
+  }
+
+  // Augmented (avoid matching #5 / +5 / #11 / +11 extensions)
+  if (augMode === "+") {
+    q = q.replace(/aug/g, "+");
+  } else if (augMode === "aug") {
+    q = q.replace(/(?<![0-9#b♯♭(])\+(?![0-9])/g, "aug");
+  }
+
+  // Major
+  if (majMode === "maj") {
+    q = q.replace(/Δ/g, "maj").replace(/(?<!m|ma|M)maj/g, "maj");
+  } else if (majMode === "M") {
+    q = q.replace(/Δ|maj/g, "M");
+  } else if (majMode === "Δ") {
+    q = q.replace(/maj/g, "Δ");
+  }
+
+  // Minor (avoid matching maj, m7b5 already handled, and -5/-9/-13 alterations)
+  if (minMode === "m") {
+    q = q.replace(/^(?:min|mi)(?![aA]j)/, "m").replace(/(?<![a-zA-Z0-9#b♯♭])-(?![0-9])/g, "m");
+  } else if (minMode === "-") {
+    q = q.replace(/^(?:min|mi|m)(?![aA]j|7b5)/, "-");
+  }
+
+  return q;
+}
+
 // Chord templates for the piano, most common first.
 const DETECT = [
   ["", [0, 4, 7]], ["m", [0, 3, 7]], ["7", [0, 4, 7, 10]], ["maj7", [0, 4, 7, 11]], ["m7", [0, 3, 7, 10]],
@@ -344,6 +406,13 @@ class ChordBlock extends MarkdownRenderChild {
     if (this.pianoOpen) this.renderPiano(root);
     this.saveUi();
 
+    const sizing = this.plugin.settings?.sizing || DEFAULT_SIZING;
+    const blockScale = Number(sizing.blockScale) || 1;
+    const textScale = Number(sizing.textScale) || 1;
+    root.style.setProperty("--cb-block-scale", String(blockScale));
+    root.style.setProperty("--cb-text-scale", String(textScale));
+    root.style.fontSize = `${textScale}em`;
+
     this.barEls = [];
     let activeKey = parseKeySpec(this.key);
 
@@ -396,6 +465,8 @@ class ChordBlock extends MarkdownRenderChild {
           });
           this.dropZone(bEl, { line: bar.line, bar: bar.idx });
           this.barEls.push(bEl);
+          bEl.style.minWidth = `${Math.round(64 * blockScale)}px`;
+          bEl.style.padding = `${Math.round(6 * blockScale)}px ${Math.round(10 * blockScale)}px`;
         });
         if (item.bars.length) {
           item.bars[item.bars.length - 1].el?.addClass("is-last");
@@ -413,6 +484,8 @@ class ChordBlock extends MarkdownRenderChild {
     if (c.other !== undefined) { el.addClass("cb-other"); el.setText(c.other); return el; }
 
     const bassText = c.bassPc !== null ? "/" + this.name(c.bassPc, c.bassAcc) : "";
+    const qStyle = this.plugin.settings?.qualityStyle || DEFAULT_QUALITY_STYLE;
+    const qText = formatQuality(c.quality, qStyle);
 
     if (this.displayMode === "roman") {
       const rn = c.forcedRoman || autoRoman(c.pc + this.transpose, c.quality, activeKey);
@@ -421,12 +494,12 @@ class ChordBlock extends MarkdownRenderChild {
         if (bassText) el.createSpan({ cls: "cb-bass", text: bassText });
       } else {
         el.createSpan({ cls: "cb-root", text: this.name(c.pc, c.rootAcc) });
-        if (c.quality) el.createSpan({ cls: "cb-quality", text: c.quality });
+        if (qText) el.createSpan({ cls: "cb-quality", text: qText });
         if (bassText) el.createSpan({ cls: "cb-bass", text: bassText });
       }
     } else {
       el.createSpan({ cls: "cb-root", text: this.name(c.pc, c.rootAcc) });
-      if (c.quality) el.createSpan({ cls: "cb-quality", text: c.quality });
+      if (qText) el.createSpan({ cls: "cb-quality", text: qText });
       if (bassText) el.createSpan({ cls: "cb-bass", text: bassText });
     }
 
@@ -1031,12 +1104,115 @@ class ChordBarsSettingTab extends PluginSettingTab {
           });
       });
 
-    containerEl.createEl("h3", { text: "Default Sharp or Flat per Note" });
-    containerEl.createEl("p", {
-      cls: "setting-item-description",
-      text: "Choose whether each note defaults to sharp (♯) or flat (♭) when using Force Default (or when no explicit accidental is written in Force Written).",
-    });
+    containerEl.createEl("h3", { text: "Chord Quality Display" });
 
+    new Setting(containerEl)
+      .setName("Major quality style")
+      .setDesc("Force how major chords/extensions display.")
+      .addDropdown((dd) => {
+        dd.addOption("auto", "Keep written")
+          .addOption("maj", "maj")
+          .addOption("M", "M")
+          .addOption("Δ", "Δ (triangle)")
+          .setValue(this.plugin.settings.qualityStyle.maj || "auto")
+          .onChange(async (val) => {
+            this.plugin.settings.qualityStyle.maj = val;
+            await this.plugin.saveData(this.plugin.settings);
+            this.plugin.refreshAllBlocks();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Minor quality style")
+      .setDesc("Force how minor chords display.")
+      .addDropdown((dd) => {
+        dd.addOption("auto", "Keep written")
+          .addOption("m", "m")
+          .addOption("-", "- (minus)")
+          .setValue(this.plugin.settings.qualityStyle.minor || "auto")
+          .onChange(async (val) => {
+            this.plugin.settings.qualityStyle.minor = val;
+            await this.plugin.saveData(this.plugin.settings);
+            this.plugin.refreshAllBlocks();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Diminished quality style")
+      .setDesc("Force how diminished chords display.")
+      .addDropdown((dd) => {
+        dd.addOption("auto", "Keep written")
+          .addOption("dim", "dim")
+          .addOption("°", "° (circle)")
+          .setValue(this.plugin.settings.qualityStyle.dim || "auto")
+          .onChange(async (val) => {
+            this.plugin.settings.qualityStyle.dim = val;
+            await this.plugin.saveData(this.plugin.settings);
+            this.plugin.refreshAllBlocks();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Half-diminished quality style")
+      .setDesc("Force how half-diminished chords display.")
+      .addDropdown((dd) => {
+        dd.addOption("auto", "Keep written")
+          .addOption("m7b5", "m7b5")
+          .addOption("ø", "ø (slashed circle)")
+          .setValue(this.plugin.settings.qualityStyle.halfDim || "auto")
+          .onChange(async (val) => {
+            this.plugin.settings.qualityStyle.halfDim = val;
+            await this.plugin.saveData(this.plugin.settings);
+            this.plugin.refreshAllBlocks();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Augmented quality style")
+      .setDesc("Force how augmented chords display.")
+      .addDropdown((dd) => {
+        dd.addOption("auto", "Keep written")
+          .addOption("aug", "aug")
+          .addOption("+", "+ (plus)")
+          .setValue(this.plugin.settings.qualityStyle.aug || "auto")
+          .onChange(async (val) => {
+            this.plugin.settings.qualityStyle.aug = val;
+            await this.plugin.saveData(this.plugin.settings);
+            this.plugin.refreshAllBlocks();
+          });
+      });
+
+    containerEl.createEl("h3", { text: "Block & Text Size" });
+
+    new Setting(containerEl)
+      .setName("Block size")
+      .setDesc("Scale bar width and padding (0.75× to 1.50×).")
+      .addSlider((sl) => {
+        sl.setLimits(0.75, 1.5, 0.05)
+          .setValue(this.plugin.settings.sizing.blockScale ?? 1)
+          .setDynamicTooltip()
+          .onChange(async (val) => {
+            this.plugin.settings.sizing.blockScale = val;
+            await this.plugin.saveData(this.plugin.settings);
+            this.plugin.refreshAllBlocks();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Text size")
+      .setDesc("Scale chord and label font size (0.75× to 1.50×).")
+      .addSlider((sl) => {
+        sl.setLimits(0.75, 1.5, 0.05)
+          .setValue(this.plugin.settings.sizing.textScale ?? 1)
+          .setDynamicTooltip()
+          .onChange(async (val) => {
+            this.plugin.settings.sizing.textScale = val;
+            await this.plugin.saveData(this.plugin.settings);
+            this.plugin.refreshAllBlocks();
+          });
+      });
+
+    containerEl.createEl("h3", { text: "Default Sharp or Flat per Note" });
     for (const letter of NOTE_NAMES) {
       new Setting(containerEl)
         .setName(`Note ${letter}`)
@@ -1054,11 +1230,14 @@ class ChordBarsSettingTab extends PluginSettingTab {
     }
 
     new Setting(containerEl)
-      .setName("Reset note accidentals")
-      .setDesc("Restore the default sharp/flat settings for C through B.")
+      .setName("Reset all settings")
+      .setDesc("Restore default accidental mode, quality styles, block/text size, and note defaults.")
       .addButton((btn) => {
         btn.setButtonText("Reset to Defaults").onClick(async () => {
+          this.plugin.settings.defaultAccMode = "auto";
           this.plugin.settings.defaultAcc = { ...DEFAULT_NOTE_ACC };
+          this.plugin.settings.qualityStyle = { ...DEFAULT_QUALITY_STYLE };
+          this.plugin.settings.sizing = { ...DEFAULT_SIZING };
           await this.plugin.saveData(this.plugin.settings);
           this.plugin.refreshAllBlocks();
           this.display();
