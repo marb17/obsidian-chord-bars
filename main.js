@@ -1,4 +1,4 @@
-const { Plugin, MarkdownRenderChild, Notice, requestUrl, setIcon } = require("obsidian");
+const { Plugin, PluginSettingTab, Setting, MarkdownRenderChild, Notice, requestUrl, setIcon } = require("obsidian");
 
 // ```chords syntax:
 //   [Verse]                -> section title
@@ -10,9 +10,63 @@ const { Plugin, MarkdownRenderChild, Notice, requestUrl, setIcon } = require("ob
 // Frontmatter: key, bpm
 
 const NOTE_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+const NOTE_NAMES = ["C", "D", "E", "F", "G", "A", "B"];
 const SHARPS = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 const FLATS = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"];
-const CHORD_RE = /^([A-G])([#b♯♭]?)(.*?)(?:\/([A-G])([#b♯♭]?))?$/;
+const DEFAULT_NOTE_ACC = { C: "#", D: "#", E: "b", F: "#", G: "#", A: "#", B: "b" };
+const ACC_MODES = ["flat", "sharp", "written", "default"];
+const ACC_MODE_LABELS = {
+  flat: "Force Flat (♭)",
+  sharp: "Force Sharp (♯)",
+  written: "Force Written",
+  default: "Force Default",
+};
+// Matches optional accidental on root/bass + optional [ForcedRomanNumeral] at the end
+const CHORD_RE = /^([A-G])([#b♯♭]?)(.*?)(?:\/([A-G])([#b♯♭]?))?(?:\[([^\]]+)\])?$/;
+const KEY_RE = /^([A-G])([#b♯♭]?)\s*(m|min|minor)?$/i;
+const MAJOR_SCALE_PC = [0, 2, 4, 5, 7, 9, 11];
+const MINOR_SCALE_PC = [0, 2, 3, 5, 7, 8, 10];
+const RN_MAJOR = ["I", "ii", "iii", "IV", "V", "vi", "vii°"];
+const RN_MINOR = ["i", "ii°", "III", "iv", "v", "VI", "VII"];
+
+function parseKeySpec(spec) {
+  if (!spec) return null;
+  const m = String(spec).trim().match(KEY_RE);
+  if (!m) return null;
+  const pc = accPc(m[1], m[2]);
+  const isMinor = !!m[3];
+  return { pc, isMinor };
+}
+
+function autoRoman(pc, quality, keySpec) {
+  if (!keySpec || pc === null || pc === undefined) return "";
+  const p = ((pc % 12) + 12) % 12;
+  const scale = keySpec.isMinor ? MINOR_SCALE_PC : MAJOR_SCALE_PC;
+  const labels = keySpec.isMinor ? RN_MINOR : RN_MAJOR;
+  const idx = scale.indexOf((p - keySpec.pc + 12) % 12);
+  const q = quality || "";
+  const isMinChord = /^(min|mi|m|-)(?![aA]j)/.test(q);
+  const isDimChord = /^dim|^°/.test(q);
+  const isAugChord = /^aug|\+/.test(q);
+  const ext = q.replace(/^(min|mi|m|-|dim|°|aug|\+)/i, "");
+
+  if (idx >= 0) {
+    let base = labels[idx].replace(/°$/, "");
+    if (isMinChord) base = base.toLowerCase();
+    else if (!isDimChord) base = base.toUpperCase();
+    const suffix = isDimChord ? "°" : isAugChord ? "+" : "";
+    return base + suffix + ext;
+  }
+
+  // Chromatic fallback (e.g. bVII, #IV)
+  const flatIdx = scale.indexOf((p + 1 - keySpec.pc + 12) % 12);
+  if (flatIdx >= 0) {
+    let base = labels[flatIdx].replace(/°$/, "");
+    base = isMinChord ? base.toLowerCase() : base.toUpperCase();
+    return "♭" + base + ext;
+  }
+  return "";
+}
 
 // Chord templates for the piano, most common first.
 const DETECT = [
@@ -38,6 +92,13 @@ const DETECT = [
 const KEY_CODES = ["KeyA", "KeyW", "KeyS", "KeyE", "KeyD", "KeyF", "KeyT", "KeyG", "KeyY", "KeyH", "KeyU", "KeyJ",
   "KeyK", "KeyO", "KeyL", "KeyP", "Semicolon", "Quote"];
 
+function normAcc(acc) {
+  if (!acc) return null;
+  if (acc === "#" || acc === "♯") return "#";
+  if (acc === "b" || acc === "♭") return "b";
+  return null;
+}
+
 function splitRow(line) {
   let body = line.trim(), suffix = "";
   const rep = body.match(/\s*[x×]\d+\s*$/i);
@@ -51,7 +112,8 @@ function joinRow(row) {
 }
 
 function accPc(letter, acc) {
-  return (NOTE_PC[letter] + (acc === "#" || acc === "♯" ? 1 : acc === "b" || acc === "♭" ? -1 : 0) + 12) % 12;
+  const n = normAcc(acc);
+  return (NOTE_PC[letter] + (n === "#" ? 1 : n === "b" ? -1 : 0) + 12) % 12;
 }
 
 // Chord quality → semitones above the root. Understands extensions and alterations in
@@ -112,29 +174,48 @@ function intervalsFor(quality) {
 function parseChord(token) {
   const m = token.match(CHORD_RE);
   if (!m) return { other: token };
+  const rootAcc = normAcc(m[2]);
+  const bassAcc = m[5] ? normAcc(m[6]) : null;
   return {
     pc: accPc(m[1], m[2]),
+    rootAcc,
     quality: m[3],
-    bassPc: m[4] ? accPc(m[4], m[5]) : null,
-    flat: m[2] === "b" || m[2] === "♭" || m[5] === "b" || m[5] === "♭",
+    bassPc: m[5] ? accPc(m[5], m[6]) : null,
+    bassAcc,
+    forcedRoman: m[7] ? m[7].trim() : null,
+    flat: rootAcc === "b" || bassAcc === "b",
   };
 }
 
 function parseSource(source) {
-  const song = { sections: [], beats: 4, usesFlats: false };
+  const song = { sections: [], beats: 4, usesFlats: false, writtenPcAcc: {} };
   let section = null;
   const newSection = (title, repeat = 1) => { section = { title, repeat, items: [] }; song.sections.push(section); };
+  const recordWritten = (pc, acc) => { if (acc && song.writtenPcAcc[pc] === undefined) song.writtenPcAcc[pc] = acc; };
 
   source.split("\n").forEach((raw, lineNo) => {
     const line = raw.trim();
     if (!line) { section = null; return; }
     const time = line.match(/^time:\s*(\d+)\s*\/\s*\d+$/i);
     if (time) { song.beats = parseInt(time[1]); return; }
-    // [Verse] x2  or  [Verse x2]  repeats the whole section
     const header = line.match(/^\[(.+?)(?:\s+[x×](\d+))?\](?:\s*[x×](\d+))?$/i);
-    if (header) { newSection(header[1], parseInt(header[2] || header[3]) || 1); return; }
+    if (header) {
+      const modMatch = header[1].match(/^(?:mod|key)\s*:\s*(.+)$/i);
+      if (modMatch) {
+        if (!section) newSection(null);
+        section.items.push({ mod: modMatch[1].trim(), note: "Modulation → " + modMatch[1].trim() });
+        return;
+      }
+      newSection(header[1], parseInt(header[2] || header[3]) || 1);
+      return;
+    }
     if (!section) newSection(null);
-    if (line.startsWith("//")) { section.items.push({ note: line.slice(2).trim() }); return; }
+    if (line.startsWith("//")) {
+      const noteText = line.slice(2).trim();
+      const modMatch = noteText.match(/^(?:mod|key)\s*:\s*(.+)$/i);
+      section.items.push(modMatch ? { mod: modMatch[1].trim(), note: noteText } : { note: noteText });
+      return;
+    }
 
     let body = line, repeat = 1;
     const rep = body.match(/\s*[x×](\d+)\s*$/i);
@@ -149,7 +230,12 @@ function parseSource(source) {
         return;
       }
       const chords = tokens.map(parseChord);
-      if (chords.some((c) => c.flat)) song.usesFlats = true;
+      for (const c of chords) {
+        if (c.other !== undefined) continue;
+        if (c.flat) song.usesFlats = true;
+        recordWritten(c.pc, c.rootAcc);
+        if (c.bassPc !== null) recordWritten(c.bassPc, c.bassAcc);
+      }
       bars.push({ chords, line: lineNo, idx });
     });
     section.items.push({ bars, repeat });
@@ -169,7 +255,12 @@ class ChordBlock extends MarkdownRenderChild {
     this.bpm = parseInt(fm.bpm || fm.tempo) || 90;
     this.key = fm.key || fm.tonalidad || null;
     this.transpose = 0;
-    this.flats = this.song.usesFlats;
+    const prefMode = plugin.settings?.defaultAccMode;
+    this.accMode = ACC_MODES.includes(prefMode)
+      ? prefMode
+      : (this.song.usesFlats ? "flat" : "sharp");
+    this.flats = this.accMode === "flat";
+    this.showRoman = true;
     this.metronome = false;
     this.loop = false;
     this.playing = null;
@@ -180,19 +271,63 @@ class ChordBlock extends MarkdownRenderChild {
     this.startAt = null; // { line, bar } where Play begins
     // Survive re-renders caused by editing the block.
     Object.assign(this, plugin.ui.get(this.uiKey()) || {});
+    this.syncFlatsFlag();
   }
 
   uiKey() { return this.sourcePath + ":" + (this.lineStart ?? ""); }
 
-  saveUi() {
-    const { transpose, flats, metronome, loop, pianoOpen, octave, target, focusPiano, startAt } = this;
-    this.plugin.ui.set(this.uiKey(), { transpose, flats, metronome, loop, pianoOpen, octave, target, focusPiano, startAt });
+  syncFlatsFlag() {
+    if (!ACC_MODES.includes(this.accMode)) this.accMode = "sharp";
+    this.flats = this.accMode === "flat";
   }
 
-  onload() { this.render(); }
-  onunload() { window.clearTimeout(this.saveTimer); this.stop(); }
+  saveUi() {
+    this.syncFlatsFlag();
+    const { transpose, flats, accMode, showRoman, metronome, loop, pianoOpen, octave, target, focusPiano, startAt } = this;
+    this.plugin.ui.set(this.uiKey(), { transpose, flats, accMode, showRoman, metronome, loop, pianoOpen, octave, target, focusPiano, startAt });
+  }
 
-  name(pc) { return (this.flats ? FLATS : SHARPS)[(pc + this.transpose + 120) % 12]; }
+  onload() {
+    this.plugin.blocks?.add(this);
+    this.render();
+  }
+
+  onunload() {
+    this.plugin.blocks?.delete(this);
+    window.clearTimeout(this.saveTimer);
+    this.stop();
+  }
+
+  name(pc, explicitAcc = null) {
+    this.syncFlatsFlag();
+    const shifted = ((pc + this.transpose) % 12 + 12) % 12;
+    const origPc = ((pc % 12) + 12) % 12;
+
+    if (this.accMode === "flat") return FLATS[shifted];
+    if (this.accMode === "sharp") return SHARPS[shifted];
+
+    if (this.accMode === "written") {
+      const written = explicitAcc || this.song.writtenPcAcc?.[origPc];
+      if (written === "b") return FLATS[shifted];
+      if (written === "#") return SHARPS[shifted];
+    }
+
+    return this.defaultAccForPc(shifted) === "b" ? FLATS[shifted] : SHARPS[shifted];
+  }
+
+  defaultAccForPc(pc) {
+    const p = ((pc % 12) + 12) % 12;
+    const defMap = this.plugin.settings?.defaultAcc || DEFAULT_NOTE_ACC;
+    const naturalLetters = { 0: "C", 2: "D", 4: "E", 5: "F", 7: "G", 9: "A", 11: "B" };
+    if (naturalLetters[p]) {
+      return defMap[naturalLetters[p]] === "b" ? "b" : "#";
+    }
+    const sharpLetter = { 1: "C", 3: "D", 6: "F", 8: "G", 10: "A" }[p];
+    const flatLetter = { 1: "D", 3: "E", 6: "G", 8: "A", 10: "B" }[p];
+    if (defMap[flatLetter] === "b" && defMap[sharpLetter] !== "#") return "b";
+    if (defMap[sharpLetter] === "#") return "#";
+    return defMap[flatLetter] === "b" ? "b" : "#";
+  }
 
   render() {
     const el = this.containerEl;
@@ -200,13 +335,17 @@ class ChordBlock extends MarkdownRenderChild {
     const root = el.createDiv({ cls: "cb-sheet" });
     this.sheetEl = root;
     // keep the editor from reacting to clicks and drags inside the block
-    for (const evt of ["mousedown", "click", "dragstart", "dragover", "dragenter", "drop"]) root.addEventListener(evt, (e) => e.stopPropagation());
+    for (const evt of ["mousedown", "click", "dragstart", "dragover", "dragenter", "drop"]) {
+      root.addEventListener(evt, (e) => e.stopPropagation());
+    }
 
     this.renderToolbar(root.createDiv({ cls: "cb-toolbar" }));
     if (this.pianoOpen) this.renderPiano(root);
     this.saveUi();
 
     this.barEls = [];
+    let activeKey = parseKeySpec(this.key);
+
     for (const section of this.song.sections) {
       const sEl = root.createDiv({ cls: "cb-section" });
       if (section.repeat > 1) sEl.addClass("has-repeat");
@@ -221,6 +360,10 @@ class ChordBlock extends MarkdownRenderChild {
         }
       }
       for (const item of section.items) {
+        if (item.mod) {
+          const nextKey = parseKeySpec(item.mod);
+          if (nextKey) activeKey = nextKey;
+        }
         if (item.note) { sEl.createDiv({ cls: "cb-note", text: item.note }); continue; }
         const row = sEl.createDiv({ cls: "cb-row" + (item.repeat > 1 ? " has-repeat" : "") });
         const grid = row.createDiv({ cls: "cb-grid" });
@@ -246,7 +389,7 @@ class ChordBlock extends MarkdownRenderChild {
             bEl.addClass("cb-empty");
           }
           if (!bar.simile) bar.chords.forEach((c, j) => {
-            const cEl = this.renderChord(bEl, c);
+            const cEl = this.renderChord(bEl, c, activeKey);
             this.makeDraggable(cEl, bar, j);
             bar.chordEls.push(cEl);
           });
@@ -264,12 +407,16 @@ class ChordBlock extends MarkdownRenderChild {
     this.highlight();
   }
 
-  renderChord(parent, c) {
+  renderChord(parent, c, activeKey = null) {
     const el = parent.createSpan({ cls: "cb-chord" });
     if (c.other !== undefined) { el.addClass("cb-other"); el.setText(c.other); return el; }
-    el.createSpan({ cls: "cb-root", text: this.name(c.pc) });
+    el.createSpan({ cls: "cb-root", text: this.name(c.pc, c.rootAcc) });
     if (c.quality) el.createSpan({ cls: "cb-quality", text: c.quality });
-    if (c.bassPc !== null) el.createSpan({ cls: "cb-bass", text: "/" + this.name(c.bassPc) });
+    if (c.bassPc !== null) el.createSpan({ cls: "cb-bass", text: "/" + this.name(c.bassPc, c.bassAcc) });
+    if (this.showRoman) {
+      const rn = c.forcedRoman || autoRoman(c.pc + this.transpose, c.quality, activeKey);
+      if (rn) el.createSpan({ cls: "cb-roman", text: rn });
+    }
     el.setAttr("title", "Click to hear");
     el.onclick = () => this.playChord(c);
     return el;
@@ -320,12 +467,34 @@ class ChordBlock extends MarkdownRenderChild {
     this.button(g3, "minus", "Down a semitone", () => { this.transpose--; this.render(); });
     g3.createSpan({ cls: "cb-value", text: (this.transpose > 0 ? "+" : "") + this.transpose });
     this.button(g3, "plus", "Up a semitone", () => { this.transpose++; this.render(); });
-    this.button(g3, null, this.flats ? "♭" : "♯", () => { this.flats = !this.flats; this.render(); }).addClass("cb-acc");
+
+    const accSel = g3.createEl("select", {
+      cls: "dropdown cb-acc-mode",
+      attr: { "aria-label": "Accidental mode" },
+    });
+    for (const mode of ACC_MODES) {
+      accSel.createEl("option", { value: mode, text: ACC_MODE_LABELS[mode] });
+    }
+    accSel.value = this.accMode;
+    accSel.onchange = () => {
+      this.accMode = accSel.value;
+      this.syncFlatsFlag();
+      this.render();
+    };
+
+    this.button(g3, null, "RN", () => { this.showRoman = !this.showRoman; this.render(); }, this.showRoman)
+      .setAttr("title", "Toggle Roman numerals");
+
+    if (this.plugin.openSettings) {
+      this.button(g3, "settings", "Configure default sharps/flats", () => this.plugin.openSettings())
+        .addClass("cb-acc-settings");
+    }
+
     if (this.transpose !== 0) this.button(g3, "rotate-ccw", "Reset", () => { this.transpose = 0; this.render(); });
 
     if (this.key) {
       const m = String(this.key).trim().match(/^([A-G])([#b♯♭]?)(.*)$/);
-      const label = m ? this.name(accPc(m[1], m[2])) + m[3] : this.key;
+      const label = m ? this.name(accPc(m[1], m[2]), normAcc(m[2])) + m[3] : this.key;
       bar.createDiv({ cls: "cb-key", text: "Key: " + label });
     }
   }
@@ -597,12 +766,13 @@ class ChordBlock extends MarkdownRenderChild {
   }
 
   writtenName(pc) {
-    const n = (this.flats ? FLATS : SHARPS)[((pc - this.transpose) % 12 + 12) % 12];
+    const n = this.name(pc - this.transpose);
     return n.replace("♯", "#").replace("♭", "b");
   }
 
   chordText(f) {
-    return this.writtenName(f.root) + f.quality + (f.bassPc !== null ? "/" + this.writtenName(f.bassPc) : "");
+    const base = this.writtenName(f.root) + f.quality + (f.bassPc !== null ? "/" + this.writtenName(f.bassPc) : "");
+    return f.forcedRoman ? `${base}[${f.forcedRoman}]` : base;
   }
 
   display(f) {
@@ -811,6 +981,70 @@ class ChordBlock extends MarkdownRenderChild {
   }
 }
 
+class ChordBarsSettingTab extends PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+
+  display() {
+    const { containerEl } = this;
+    containerEl.empty();
+
+    containerEl.createEl("h2", { text: "Chord Bars Settings" });
+
+    new Setting(containerEl)
+      .setName("Default accidental display mode")
+      .setDesc("Initial accidental mode used when a chord block loads.")
+      .addDropdown((dd) => {
+        dd.addOption("auto", "Auto (detect from block)");
+        for (const mode of ACC_MODES) {
+          dd.addOption(mode, ACC_MODE_LABELS[mode]);
+        }
+        dd.setValue(this.plugin.settings.defaultAccMode || "auto")
+          .onChange(async (val) => {
+            this.plugin.settings.defaultAccMode = val;
+            await this.plugin.saveData(this.plugin.settings);
+            this.plugin.refreshAllBlocks();
+          });
+      });
+
+    containerEl.createEl("h3", { text: "Default Sharp or Flat per Note" });
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text: "Choose whether each note defaults to sharp (♯) or flat (♭) when using Force Default (or when no explicit accidental is written in Force Written).",
+    });
+
+    for (const letter of NOTE_NAMES) {
+      new Setting(containerEl)
+        .setName(`Note ${letter}`)
+        .setDesc(`Default accidental preference for ${letter}`)
+        .addDropdown((dd) => {
+          dd.addOption("#", "Sharp (♯ / #)")
+            .addOption("b", "Flat (♭ / b)")
+            .setValue(this.plugin.settings.defaultAcc[letter] || DEFAULT_NOTE_ACC[letter])
+            .onChange(async (val) => {
+              this.plugin.settings.defaultAcc[letter] = val === "b" ? "b" : "#";
+              await this.plugin.saveData(this.plugin.settings);
+              this.plugin.refreshAllBlocks();
+            });
+        });
+    }
+
+    new Setting(containerEl)
+      .setName("Reset note accidentals")
+      .setDesc("Restore the default sharp/flat settings for C through B.")
+      .addButton((btn) => {
+        btn.setButtonText("Reset to Defaults").onClick(async () => {
+          this.plugin.settings.defaultAcc = { ...DEFAULT_NOTE_ACC };
+          await this.plugin.saveData(this.plugin.settings);
+          this.plugin.refreshAllBlocks();
+          this.display();
+        });
+      });
+  }
+}
+
 const range = (notes, lo, hi, extra = []) => {
   const out = [];
   for (let o = lo; o <= hi; o++) for (const n of notes) out.push(n + o);
@@ -818,11 +1052,11 @@ const range = (notes, lo, hi, extra = []) => {
 };
 const SAMPLE_SETS = {
   // Salamander Grand Piano, Alexander Holm (CC BY 3.0)
-  softpiano: { dir: "samples", url: "https://tonejs.github.io/audio/salamander", names: range(["C", "Ds", "Fs", "A"], 1, 6, ["C7"]) },
+  softpiano: { dir: "samples", url: "[https://tonejs.github.io/audio/salamander](https://tonejs.github.io/audio/salamander)", names: range(["C", "Ds", "Fs", "A"], 1, 6, ["C7"]) },
   // tonejs-instruments acoustic guitar, Nicholaus Brosowsky (CC BY 3.0)
   acguitar: {
     dir: "samples/guitar",
-    url: "https://nbrosowsky.github.io/tonejs-instruments/samples/guitar-acoustic",
+    url: "[https://nbrosowsky.github.io/tonejs-instruments/samples/guitar-acoustic](https://nbrosowsky.github.io/tonejs-instruments/samples/guitar-acoustic)",
     names: ["D2", "Ds2", "E2", "F2", "Fs2", "G2", "Gs2", "A2", "As2", "B2"]
       .concat(range(["C", "Cs", "D", "Ds", "E", "F", "Fs", "G", "Gs", "A", "As", "B"], 3, 4), ["C5", "Cs5", "D5"]),
   },
@@ -831,9 +1065,16 @@ const INSTRUMENTS = { softpiano: "Soft Piano", acguitar: "Acoustic Guitar", pian
 
 module.exports = class ChordBarsPlugin extends Plugin {
   async onload() {
-    this.settings = Object.assign({ instrument: "piano" }, await this.loadData());
+    const saved = await this.loadData();
+    this.settings = Object.assign(
+      { instrument: "piano", defaultAccMode: "auto", defaultAcc: { ...DEFAULT_NOTE_ACC } },
+      saved || {},
+      { defaultAcc: Object.assign({ ...DEFAULT_NOTE_ACC }, saved?.defaultAcc || {}) }
+    );
     this.ksCache = new Map();
     this.ui = new Map();
+    this.blocks = new Set();
+    this.addSettingTab(new ChordBarsSettingTab(this.app, this));
     if (SAMPLE_SETS[this.settings.instrument]) this.app.workspace.onLayoutReady(() => this.loadSamples(this.settings.instrument));
     navigator.keyboard?.getLayoutMap?.().then((m) => (this.layout = m)).catch(() => {});
     const proc = (source, el, ctx) =>
@@ -843,6 +1084,17 @@ module.exports = class ChordBarsPlugin extends Plugin {
   }
 
   onunload() { this.ctx?.close(); }
+
+  openSettings() {
+    this.app.setting?.open();
+    this.app.setting?.openTabById(this.manifest.id);
+  }
+
+  refreshAllBlocks() {
+    for (const block of this.blocks) {
+      if (block.containerEl?.isConnected) block.render();
+    }
+  }
 
   async setInstrument(name) {
     this.settings.instrument = name;
