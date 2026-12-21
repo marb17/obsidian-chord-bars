@@ -43,6 +43,404 @@ const MINOR_SCALE_PC = [0, 2, 3, 5, 7, 8, 10];
 const RN_MAJOR = ["I", "ii", "iii", "IV", "V", "vi", "vii°"];
 const RN_MINOR = ["i", "ii°", "III", "iv", "v", "VI", "VII"];
 
+const KEY_FLAT_MAJOR = new Set([1, 3, 5, 8, 10]); // Db, Eb, F, Ab, Bb
+const KEY_FLAT_MINOR = new Set([0, 2, 5, 7, 10]); // Cm, Dm, Fm, Gm, Bbm
+
+const DIATONIC_MAJOR = [
+  { semi: 0, triad: "", seventh: "maj7", rnTriad: "I", rnSeventh: "Imaj7", target: "I" },
+  { semi: 2, triad: "m", seventh: "m7", rnTriad: "ii", rnSeventh: "ii7", target: "ii" },
+  { semi: 4, triad: "m", seventh: "m7", rnTriad: "iii", rnSeventh: "iii7", target: "iii" },
+  { semi: 5, triad: "", seventh: "maj7", rnTriad: "IV", rnSeventh: "IVmaj7", target: "IV" },
+  { semi: 7, triad: "", seventh: "7", rnTriad: "V", rnSeventh: "V7", target: "V" },
+  { semi: 9, triad: "m", seventh: "m7", rnTriad: "vi", rnSeventh: "vi7", target: "vi" },
+  { semi: 11, triad: "dim", seventh: "m7b5", rnTriad: "vii°", rnSeventh: "viiø7", target: "vii°" },
+];
+
+const DIATONIC_MINOR = [
+  { semi: 0, triad: "m", seventh: "m7", rnTriad: "i", rnSeventh: "i7", target: "i" },
+  { semi: 2, triad: "dim", seventh: "m7b5", rnTriad: "ii°", rnSeventh: "iiø7", target: "ii°" },
+  { semi: 3, triad: "", seventh: "maj7", rnTriad: "III", rnSeventh: "IIImaj7", target: "III" },
+  { semi: 5, triad: "m", seventh: "m7", rnTriad: "iv", rnSeventh: "iv7", target: "iv" },
+  { semi: 7, triad: "m", seventh: "m7", rnTriad: "v", rnSeventh: "v7", target: "v" },
+  { semi: 8, triad: "", seventh: "maj7", rnTriad: "VI", rnSeventh: "VImaj7", target: "VI" },
+  { semi: 10, triad: "", seventh: "7", rnTriad: "VII", rnSeventh: "VII7", target: "VII" },
+];
+
+const BUILDER_QUALITIES = [
+  { id: "", label: "maj" },
+  { id: "m", label: "m" },
+  { id: "7", label: "7" },
+  { id: "maj7", label: "maj7" },
+  { id: "m7", label: "m7" },
+  { id: "sus2", label: "sus2" },
+  { id: "sus4", label: "sus4" },
+  { id: "dim", label: "dim" },
+  { id: "dim7", label: "dim7" },
+  { id: "m7b5", label: "m7b5" },
+  { id: "aug", label: "aug" },
+  { id: "6", label: "6" },
+  { id: "m6", label: "m6" },
+  { id: "mMaj7", label: "mMaj7" },
+  { id: "5", label: "5" },
+];
+
+const BUILDER_EXTENSIONS = [
+  { id: "add9", label: "add9" },
+  { id: "add11", label: "add11" },
+  { id: "6/9", label: "6/9" },
+  { id: "9", label: "9" },
+  { id: "11", label: "11" },
+  { id: "13", label: "13" },
+];
+
+const BUILDER_ALTERATIONS = ["b5", "#5", "b9", "#9", "#11", "b13", "alt"];
+
+function keyPrefersFlats(keySpec) {
+  if (!keySpec) return false;
+  const pc = ((keySpec.pc % 12) + 12) % 12;
+  return keySpec.isMinor ? KEY_FLAT_MINOR.has(pc) : KEY_FLAT_MAJOR.has(pc);
+}
+
+function formatKeyString(keySpec, ascii = false) {
+  if (!keySpec) return "";
+  const pc = ((keySpec.pc % 12) + 12) % 12;
+  const arr = keyPrefersFlats(keySpec) ? FLATS : SHARPS;
+  let root = arr[pc];
+  if (ascii) root = root.replace("♯", "#").replace("♭", "b");
+  return root + (keySpec.isMinor ? "m" : "");
+}
+
+function getDiatonicChords(keySpec, useSeventh = false) {
+  const defs = keySpec.isMinor ? DIATONIC_MINOR : DIATONIC_MAJOR;
+  return defs.map((d) => ({
+    pc: (keySpec.pc + d.semi) % 12,
+    quality: useSeventh ? d.seventh : d.triad,
+    rn: useSeventh ? d.rnSeventh : d.rnTriad,
+    target: d.target,
+  }));
+}
+
+function getSecondaryAndBorrowed(keySpec) {
+  const k = ((keySpec.pc % 12) + 12) % 12;
+  const secDom = [];
+  const secDim = [];
+  const tritone = [];
+  const borrowed = [];
+
+  if (!keySpec.isMinor) {
+    for (const i of [1, 2, 3, 4, 5]) {
+      const d = DIATONIC_MAJOR[i];
+      const tPc = (k + d.semi) % 12;
+      secDom.push({ pc: (tPc + 7) % 12, quality: "7", rn: `V7/${d.target}` });
+      secDim.push({ pc: (tPc + 11) % 12, quality: "dim7", rn: `vii°7/${d.target}` });
+    }
+    for (const [i, label] of [[0, "subV7"], [1, "subV7/ii"], [3, "subV7/IV"], [4, "subV7/V"], [5, "subV7/vi"]]) {
+      const d = DIATONIC_MAJOR[i];
+      const tPc = (k + d.semi) % 12;
+      tritone.push({ pc: (tPc + 1) % 12, quality: "7", rn: label });
+    }
+    borrowed.push(
+      { pc: (k + 1) % 12, quality: "", rn: "♭II" },
+      { pc: (k + 1) % 12, quality: "maj7", rn: "♭IImaj7" },
+      { pc: (k + 3) % 12, quality: "", rn: "♭III" },
+      { pc: (k + 5) % 12, quality: "m", rn: "iv" },
+      { pc: (k + 5) % 12, quality: "m7", rn: "iv7" },
+      { pc: (k + 8) % 12, quality: "", rn: "♭VI" },
+      { pc: (k + 8) % 12, quality: "maj7", rn: "♭VImaj7" },
+      { pc: (k + 10) % 12, quality: "", rn: "♭VII" },
+      { pc: (k + 10) % 12, quality: "7", rn: "♭VII7" },
+      { pc: (k + 2) % 12, quality: "m7b5", rn: "iiø7" },
+      { pc: (k + 7) % 12, quality: "7sus4", rn: "V7sus4" },
+      { pc: k, quality: "7", rn: "I7" }
+    );
+  } else {
+    secDom.push({ pc: (k + 7) % 12, quality: "7", rn: "V7" });
+    secDim.push({ pc: (k + 11) % 12, quality: "dim7", rn: "vii°7" });
+    for (const i of [2, 3, 4, 5, 6]) {
+      const d = DIATONIC_MINOR[i];
+      const tPc = (k + d.semi) % 12;
+      secDom.push({ pc: (tPc + 7) % 12, quality: "7", rn: `V7/${d.target}` });
+      secDim.push({ pc: (tPc + 11) % 12, quality: "dim7", rn: `vii°7/${d.target}` });
+    }
+    for (const [i, label] of [[0, "subV7"], [3, "subV7/iv"], [4, "subV7/V"], [5, "subV7/VI"]]) {
+      const d = DIATONIC_MINOR[i];
+      const tPc = (k + d.semi) % 12;
+      tritone.push({ pc: (tPc + 1) % 12, quality: "7", rn: label });
+    }
+    borrowed.push(
+      { pc: (k + 7) % 12, quality: "", rn: "V" },
+      { pc: (k + 7) % 12, quality: "7sus4", rn: "V7sus4" },
+      { pc: (k + 1) % 12, quality: "", rn: "♭II" },
+      { pc: (k + 5) % 12, quality: "", rn: "IV" },
+      { pc: (k + 5) % 12, quality: "7", rn: "IV7" },
+      { pc: k, quality: "", rn: "I (Picardy)" },
+      { pc: (k + 9) % 12, quality: "m7b5", rn: "viø7" }
+    );
+  }
+  return { secDom, secDim, tritone, borrowed };
+}
+
+function getRelatedKeys(keySpec) {
+  const k = ((keySpec.pc % 12) + 12) % 12;
+  if (!keySpec.isMinor) {
+    return [
+      { key: { pc: (k + 9) % 12, isMinor: true }, rel: "rel min (vi)" },
+      { key: { pc: k, isMinor: true }, rel: "parallel min" },
+      { key: { pc: (k + 7) % 12, isMinor: false }, rel: "dominant (V)" },
+      { key: { pc: (k + 5) % 12, isMinor: false }, rel: "subdom (IV)" },
+      { key: { pc: (k + 2) % 12, isMinor: true }, rel: "rel of IV (ii)" },
+      { key: { pc: (k + 4) % 12, isMinor: true }, rel: "rel of V (iii)" },
+      { key: { pc: (k + 1) % 12, isMinor: false }, rel: "+½ step" },
+      { key: { pc: (k + 2) % 12, isMinor: false }, rel: "+1 step" },
+    ];
+  }
+  return [
+    { key: { pc: (k + 3) % 12, isMinor: false }, rel: "rel maj (III)" },
+    { key: { pc: k, isMinor: false }, rel: "parallel maj" },
+    { key: { pc: (k + 7) % 12, isMinor: true }, rel: "dominant (v)" },
+    { key: { pc: (k + 5) % 12, isMinor: true }, rel: "subdom (iv)" },
+    { key: { pc: (k + 8) % 12, isMinor: false }, rel: "rel of iv (VI)" },
+    { key: { pc: (k + 10) % 12, isMinor: false }, rel: "rel of v (VII)" },
+    { key: { pc: (k + 1) % 12, isMinor: true }, rel: "+½ step" },
+    { key: { pc: (k + 2) % 12, isMinor: true }, rel: "+1 step" },
+  ];
+}
+
+function composeBuilderQuality(sel) {
+  let q = sel.baseQuality || "";
+  const ext = sel.ext || null;
+  const alts = Array.isArray(sel.alts) ? sel.alts : [];
+
+  if (ext === "9") {
+    if (q === "maj7") q = "maj9";
+    else if (q === "m7") q = "m9";
+    else if (q === "7") q = "9";
+    else if (q === "mMaj7") q = "mMaj9";
+    else if (q === "") q = "9";
+    else if (q === "m") q = "m9";
+    else if (q === "sus4") q = "9sus4";
+    else if (q === "m7b5") q = "m9b5";
+    else q += "9";
+  } else if (ext === "11") {
+    if (q === "maj7") q = "maj11";
+    else if (q === "m7") q = "m11";
+    else if (q === "7") q = "11";
+    else if (q === "mMaj7") q = "mMaj11";
+    else if (q === "") q = "11";
+    else if (q === "m") q = "m11";
+    else q += "11";
+  } else if (ext === "13") {
+    if (q === "maj7") q = "maj13";
+    else if (q === "m7") q = "m13";
+    else if (q === "7") q = "13";
+    else if (q === "mMaj7") q = "mMaj13";
+    else if (q === "") q = "13";
+    else if (q === "m") q = "m13";
+    else q += "13";
+  } else if (ext === "add9") {
+    if (q === "m") q = "madd9";
+    else if (q === "") q = "add9";
+    else q += "(add9)";
+  } else if (ext === "add11") {
+    if (q === "m") q = "m(add11)";
+    else if (q === "") q = "add11";
+    else q += "(add11)";
+  } else if (ext === "6/9") {
+    if (q === "m" || q === "m6") q = "m6/9";
+    else if (q === "" || q === "6") q = "6/9";
+    else q += "(6/9)";
+  }
+
+  if (alts.includes("alt")) {
+    if (q === "" || q === "7") q = "7alt";
+    else q += "alt";
+  } else if (alts.length) {
+    const filtered = alts.filter((a) => !(a === "b5" && /m7b5|b5/.test(q)));
+    if (filtered.length) q += `(${filtered.join(",")})`;
+  }
+  return q;
+}
+
+const BUILDER_CSS = `
+.cb-builder {
+  margin: 6px 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.9em;
+}
+.cb-b-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+.cb-b-preview {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cb-b-chord {
+  font-size: 1.35em;
+  font-weight: 700;
+  color: var(--text-normal);
+  line-height: 1.2;
+}
+.cb-b-rn {
+  font-size: 0.92em;
+  color: var(--text-muted);
+  font-family: var(--font-monospace);
+}
+.cb-b-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.cb-b-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.cb-b-label {
+  font-size: 0.78em;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  min-width: 70px;
+  margin-right: 2px;
+}
+.cb-b-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.cb-b-chip {
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  cursor: pointer;
+  font-size: 0.88em;
+  line-height: 1.3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.cb-b-chip:hover {
+  border-color: var(--interactive-accent);
+  background: var(--background-primary-alt);
+}
+.cb-b-chip.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
+}
+.cb-b-chip-sub {
+  font-size: 0.78em;
+  opacity: 0.75;
+}
+.cb-b-diatonic {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.cb-b-dia-btn {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 52px;
+  line-height: 1.2;
+}
+.cb-b-dia-btn:hover {
+  border-color: var(--interactive-accent);
+}
+.cb-b-dia-btn.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
+}
+.cb-b-dia-name {
+  font-weight: 600;
+  font-size: 1em;
+}
+.cb-b-dia-rn {
+  font-size: 0.76em;
+  opacity: 0.78;
+}
+.cb-b-key-wrap {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--background-primary);
+}
+.cb-b-key-wrap .cb-b-key-pick {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: 3px 7px;
+  cursor: pointer;
+  color: var(--text-normal);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.15;
+  font-size: 0.85em;
+}
+.cb-b-key-wrap .cb-b-key-pick:hover {
+  background: var(--background-primary-alt);
+}
+.cb-b-key-wrap.is-active .cb-b-key-pick {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+.cb-b-key-wrap .cb-b-key-mod {
+  border: none;
+  border-left: 1px solid var(--background-modifier-border);
+  border-radius: 0;
+  background: transparent;
+  padding: 3px 6px;
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 0.78em;
+}
+.cb-b-key-wrap .cb-b-key-mod:hover {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+.cb-b-select {
+  font-size: 0.86em;
+  padding: 2px 24px 2px 8px;
+  min-height: 26px;
+  line-height: 1.3;
+}
+.cb-b-target {
+  font-size: 0.8em;
+  color: var(--text-muted);
+  margin-left: 4px;
+}
+`;
+
 // Chord templates for the piano, most common first.
 const DETECT = [
   ["", [0, 4, 7]], ["m", [0, 3, 7]], ["7", [0, 4, 7, 10]], ["maj7", [0, 4, 7, 11]], ["m7", [0, 3, 7, 10]],
@@ -380,6 +778,12 @@ class ChordBlock extends MarkdownRenderChild {
     this.loop = false;
     this.playing = null;
     this.pianoOpen = false;
+    this.builderOpen = false;
+    this.builderTab = "diatonic";
+    this.builderSeventh = false;
+    this.builderKey = null;
+    this.builderSel = null;
+    this.builderForceRoman = false;
     this.notes = [];
     this.octave = 3;
     this.target = null;
@@ -398,8 +802,8 @@ class ChordBlock extends MarkdownRenderChild {
 
   saveUi() {
     this.syncFlatsFlag();
-    const { transpose, flats, accMode, displayMode, metronome, loop, pianoOpen, octave, target, focusPiano, startAt } = this;
-    this.plugin.ui.set(this.uiKey(), { transpose, flats, accMode, displayMode, metronome, loop, pianoOpen, octave, target, focusPiano, startAt });
+    const { transpose, flats, accMode, displayMode, metronome, loop, pianoOpen, builderOpen, builderTab, builderSeventh, builderKey, builderSel, builderForceRoman, octave, target, focusPiano, startAt } = this;
+    this.plugin.ui.set(this.uiKey(), { transpose, flats, accMode, displayMode, metronome, loop, pianoOpen, builderOpen, builderTab, builderSeventh, builderKey, builderSel, builderForceRoman, octave, target, focusPiano, startAt });
   }
 
   onload() {
@@ -455,6 +859,7 @@ class ChordBlock extends MarkdownRenderChild {
 
     this.renderToolbar(root.createDiv({ cls: "cb-toolbar" }));
     if (this.pianoOpen) this.renderPiano(root);
+    if (this.builderOpen) this.renderBuilder(root);
     this.saveUi();
 
     const sizing = this.plugin.settings?.sizing || DEFAULT_SIZING;
@@ -499,10 +904,15 @@ class ChordBlock extends MarkdownRenderChild {
           setIcon(pb, "play");
           pb.addEventListener("click", (e) => { e.stopPropagation(); this.playFrom(bar); });
           bEl.addEventListener("dblclick", (e) => { if (!e.target.closest(".cb-chord")) this.playFrom(bar); });
-          if (this.pianoOpen) {
+          if (this.pianoOpen || this.builderOpen) {
             bEl.addClass("cb-selectable");
             if (this.target && this.target.line === bar.line && this.target.bar === bar.idx) bEl.addClass("is-target");
-            bEl.addEventListener("click", () => { this.target = { line: bar.line, bar: bar.idx }; this.focusPiano = true; this.render(); });
+            bEl.addEventListener("click", () => {
+              this.target = { line: bar.line, bar: bar.idx };
+              if (this.pianoOpen) this.focusPiano = true;
+              if (this.builderOpen) this.builderKey = null;
+              this.render();
+            });
           }
           if (bar.simile) {
             bEl.addClass("cb-simile-bar");
@@ -584,6 +994,10 @@ class ChordBlock extends MarkdownRenderChild {
     this.button(g1, "repeat", "Loop", () => { this.loop = !this.loop; this.render(); }, this.loop);
     this.button(g1, "timer", "Metronome", () => { this.metronome = !this.metronome; this.render(); }, this.metronome);
     this.button(g1, "keyboard-music", "Piano: find chords", () => { this.pianoOpen = !this.pianoOpen; this.focusPiano = this.pianoOpen; this.render(); }, this.pianoOpen).addClass("cb-piano-btn");
+    this.button(g1, "music", "Key Builder: chords in key, inversions, extensions & modulations", () => { this.builderOpen = !this.builderOpen; this.render(); }, this.builderOpen).addClass("cb-builder-btn");
+    const undoLen = this.getUndoStack().length;
+    const undoBtn = this.button(g1, "undo-2", undoLen ? `Undo (${undoLen})` : "Nothing to undo", () => this.undo());
+    undoBtn.disabled = undoLen === 0;
     const sel = g1.createEl("select", { cls: "dropdown cb-instrument", attr: { "aria-label": "Sound" } });
     for (const [id, label] of Object.entries(INSTRUMENTS)) sel.createEl("option", { value: id, text: label });
     sel.value = this.plugin.settings.instrument;
@@ -931,10 +1345,353 @@ class ChordBlock extends MarkdownRenderChild {
     return this.song.sections.flatMap((s) => s.items).filter((i) => i.bars).flatMap((i) => i.bars);
   }
 
-  async addChord(inBar) {
-    const f = this.found;
-    if (!f || f.single) return;
-    const chord = f.text;
+  activeKeyAtTarget() {
+    let activeKey = parseKeySpec(this.key);
+    const t = this.target;
+    for (const s of this.song.sections) {
+      for (const item of s.items) {
+        if (item.mod) {
+          const nk = parseKeySpec(item.mod);
+          if (nk) activeKey = nk;
+        }
+        if (t && item.bars) {
+          for (const b of item.bars) {
+            if (b.line === t.line && b.idx === t.bar) return activeKey;
+          }
+        }
+      }
+    }
+    return activeKey;
+  }
+
+  getBuilderKey() {
+    return this.builderKey || this.activeKeyAtTarget() || { pc: 0, isMinor: false };
+  }
+
+  ensureBuilderSel(keySpec) {
+    if (this.builderSel && typeof this.builderSel.pc === "number") return this.builderSel;
+    this.builderSel = {
+      pc: keySpec.pc,
+      baseQuality: keySpec.isMinor ? "m" : "",
+      ext: null,
+      alts: [],
+      inversion: 0,
+      customBassPc: null,
+      romanHint: keySpec.isMinor ? "i" : "I",
+    };
+    return this.builderSel;
+  }
+
+  builderSpell(pc, keySpec, ascii = false) {
+    const shifted = ((pc + this.transpose) % 12 + 12) % 12;
+    let useFlat;
+    if (this.accMode === "flat") useFlat = true;
+    else if (this.accMode === "sharp") useFlat = false;
+    else useFlat = keyPrefersFlats(keySpec);
+    const out = useFlat ? FLATS[shifted] : SHARPS[shifted];
+    return ascii ? out.replace("♯", "#").replace("♭", "b") : out;
+  }
+
+  builderWrittenName(pc, keySpec) {
+    const p = ((pc % 12) + 12) % 12;
+    let useFlat;
+    if (this.accMode === "flat") useFlat = true;
+    else if (this.accMode === "sharp") useFlat = false;
+    else useFlat = keyPrefersFlats(keySpec);
+    return (useFlat ? FLATS[p] : SHARPS[p]).replace("♯", "#").replace("♭", "b");
+  }
+
+  builderChordObject(sel) {
+    const quality = composeBuilderQuality(sel);
+    const ivs = intervalsFor(quality);
+    const tonePcs = [...new Set(ivs.map((iv) => ((sel.pc + iv) % 12 + 12) % 12))];
+    let bassPc = null;
+    if (sel.customBassPc !== null && sel.customBassPc !== undefined) {
+      if (sel.customBassPc !== sel.pc) bassPc = sel.customBassPc;
+    } else if (sel.inversion > 0 && sel.inversion < tonePcs.length) {
+      bassPc = tonePcs[sel.inversion];
+    }
+    return {
+      pc: sel.pc,
+      quality,
+      bassPc,
+      tonePcs,
+      romanHint: sel.romanHint || null,
+    };
+  }
+
+  builderChordSourceText(obj, keySpec) {
+    const root = this.builderWrittenName(obj.pc, keySpec);
+    const bass = obj.bassPc !== null ? "/" + this.builderWrittenName(obj.bassPc, keySpec) : "";
+    const tag = this.builderForceRoman && obj.romanHint ? `[${obj.romanHint.replace(/\s*\(.*\)$/, "")}]` : "";
+    return `${root}${obj.quality}${bass}${tag}`;
+  }
+
+  builderChordDisplayText(obj, keySpec) {
+    const qStyle = this.plugin.settings?.qualityStyle || DEFAULT_QUALITY_STYLE;
+    const root = this.builderSpell(obj.pc, keySpec);
+    const qText = formatQuality(obj.quality, qStyle);
+    const bass = obj.bassPc !== null ? "/" + this.builderSpell(obj.bassPc, keySpec) : "";
+    return `${root}${qText}${bass}`;
+  }
+
+  auditionBuilderChord(obj) {
+    this.playChord({ pc: obj.pc, quality: obj.quality, bassPc: obj.bassPc });
+  }
+
+  renderBuilder(root) {
+    const panel = root.createDiv({ cls: "cb-builder" });
+    const keySpec = this.getBuilderKey();
+    const sel = this.ensureBuilderSel(keySpec);
+    const obj = this.builderChordObject(sel);
+    const qStyle = this.plugin.settings?.qualityStyle || DEFAULT_QUALITY_STYLE;
+
+    // Header: Preview + Insert Actions
+    const head = panel.createDiv({ cls: "cb-b-head" });
+    const preview = head.createDiv({ cls: "cb-b-preview" });
+    preview.createSpan({ cls: "cb-b-chord", text: this.builderChordDisplayText(obj, keySpec) });
+    const rnPreview = obj.romanHint || autoRoman(obj.pc + this.transpose, obj.quality, { pc: (keySpec.pc + this.transpose + 12) % 12, isMinor: keySpec.isMinor }, qStyle);
+    if (rnPreview) preview.createSpan({ cls: "cb-b-rn", text: rnPreview });
+
+    const actions = head.createDiv({ cls: "cb-b-actions" });
+    this.button(actions, "volume-2", "Hear chord", () => this.auditionBuilderChord(obj));
+    const addBar = this.button(actions, "plus", "Add as new bar", () => this.insertChordToken(this.builderChordSourceText(obj, keySpec), false));
+    addBar.appendText(" New bar");
+    const addIn = this.button(actions, "corner-down-left", "Add to selected bar", () => this.insertChordToken(this.builderChordSourceText(obj, keySpec), true));
+    addIn.appendText(" In bar");
+    const tagBtn = actions.createEl("button", {
+      cls: "cb-b-chip" + (this.builderForceRoman ? " is-active" : ""),
+      text: "[rn]",
+      attr: { title: "Append Roman numeral tag like [V7/ii] to inserted chord" },
+    });
+    tagBtn.onclick = () => { this.builderForceRoman = !this.builderForceRoman; this.render(); };
+    actions.createSpan({ cls: "cb-b-target", text: this.targetLabel() });
+
+    // Key Picker + Tabs
+    const navRow = panel.createDiv({ cls: "cb-b-row" });
+    navRow.createSpan({ cls: "cb-b-label", text: "Key" });
+    const keyRootSel = navRow.createEl("select", { cls: "dropdown cb-b-select", attr: { "aria-label": "Builder key root" } });
+    for (let pc = 0; pc < 12; pc++) {
+      const label = (KEY_FLAT_MAJOR.has(pc) ? FLATS[pc] : SHARPS[pc]);
+      keyRootSel.createEl("option", { value: String(pc), text: label });
+    }
+    keyRootSel.value = String(keySpec.pc);
+    const keyModeSel = navRow.createEl("select", { cls: "dropdown cb-b-select", attr: { "aria-label": "Builder key mode" } });
+    keyModeSel.createEl("option", { value: "maj", text: "Major" });
+    keyModeSel.createEl("option", { value: "min", text: "Minor" });
+    keyModeSel.value = keySpec.isMinor ? "min" : "maj";
+    const applyKeyPick = () => {
+      this.builderKey = { pc: parseInt(keyRootSel.value), isMinor: keyModeSel.value === "min" };
+      this.render();
+    };
+    keyRootSel.onchange = applyKeyPick;
+    keyModeSel.onchange = applyKeyPick;
+
+    const modBtn = navRow.createEl("button", {
+      cls: "cb-b-chip",
+      text: "+ mod: " + formatKeyString(keySpec),
+      attr: { title: "Insert // mod: <key> modulation line into the block" },
+    });
+    modBtn.onclick = () => this.insertModulation(keySpec);
+
+    const setFmBtn = navRow.createEl("button", {
+      cls: "cb-b-chip",
+      text: "Set song key",
+      attr: { title: "Save this key to note frontmatter" },
+    });
+    setFmBtn.onclick = () => this.saveSongKey(keySpec);
+
+    const tabRow = panel.createDiv({ cls: "cb-b-tabs" });
+    const tabs = [
+      ["diatonic", "In Key"],
+      ["secondary", "Secondary & Borrowed"],
+      ["related", "Related Keys"],
+    ];
+    for (const [id, label] of tabs) {
+      const tb = tabRow.createEl("button", {
+        cls: "cb-b-chip" + (this.builderTab === id ? " is-active" : ""),
+        text: label,
+      });
+      tb.onclick = () => { this.builderTab = id; this.render(); };
+    }
+    if (this.builderTab === "diatonic") {
+      const sevBtn = tabRow.createEl("button", {
+        cls: "cb-b-chip" + (this.builderSeventh ? " is-active" : ""),
+        text: this.builderSeventh ? "7ths" : "Triads",
+        attr: { title: "Toggle diatonic triads or 7th chords" },
+      });
+      sevBtn.onclick = () => { this.builderSeventh = !this.builderSeventh; this.render(); };
+    }
+
+    // Tab Content
+    if (this.builderTab === "diatonic") {
+      const diaRow = panel.createDiv({ cls: "cb-b-diatonic" });
+      for (const ch of getDiatonicChords(keySpec, this.builderSeventh)) {
+        const isActive = sel.pc === ch.pc && sel.baseQuality === ch.quality && !sel.ext && !(sel.alts?.length);
+        const btn = diaRow.createEl("button", { cls: "cb-b-dia-btn" + (isActive ? " is-active" : "") });
+        btn.createSpan({ cls: "cb-b-dia-name", text: this.builderSpell(ch.pc, keySpec) + formatQuality(ch.quality, qStyle) });
+        btn.createSpan({ cls: "cb-b-dia-rn", text: ch.rn });
+        btn.onclick = (e) => {
+          const clickKey = `dia:${ch.pc}:${ch.quality}:${ch.rn}`;
+          const now = Date.now();
+          const isDouble = this._lastBuilderClick && this._lastBuilderClick.key === clickKey && (now - this._lastBuilderClick.time) < 400;
+          this._lastBuilderClick = { key: clickKey, time: now };
+          this.builderSel = { pc: ch.pc, baseQuality: ch.quality, ext: null, alts: [], inversion: 0, customBassPc: null, romanHint: ch.rn };
+          const curObj = this.builderChordObject(this.builderSel);
+          if (isDouble) {
+            this._lastBuilderClick = null;
+            this.insertChordToken(this.builderChordSourceText(curObj, keySpec), e.shiftKey);
+          } else {
+            this.auditionBuilderChord(curObj);
+            this.render();
+          }
+        };
+      }
+    } else if (this.builderTab === "secondary") {
+      const groups = getSecondaryAndBorrowed(keySpec);
+      const renderGroup = (label, list) => {
+        const row = panel.createDiv({ cls: "cb-b-row" });
+        row.createSpan({ cls: "cb-b-label", text: label });
+        for (const ch of list) {
+          const isActive = sel.pc === ch.pc && sel.baseQuality === ch.quality && sel.romanHint === ch.rn;
+          const btn = row.createEl("button", { cls: "cb-b-chip" + (isActive ? " is-active" : "") });
+          btn.createSpan({ text: this.builderSpell(ch.pc, keySpec) + formatQuality(ch.quality, qStyle) });
+          btn.createSpan({ cls: "cb-b-chip-sub", text: ch.rn });
+          btn.onclick = (e) => {
+            const clickKey = `sec:${ch.pc}:${ch.quality}:${ch.rn}`;
+            const now = Date.now();
+            const isDouble = this._lastBuilderClick && this._lastBuilderClick.key === clickKey && (now - this._lastBuilderClick.time) < 400;
+            this._lastBuilderClick = { key: clickKey, time: now };
+            this.builderSel = { pc: ch.pc, baseQuality: ch.quality, ext: null, alts: [], inversion: 0, customBassPc: null, romanHint: ch.rn };
+            const curObj = this.builderChordObject(this.builderSel);
+            if (isDouble) {
+              this._lastBuilderClick = null;
+              this.insertChordToken(this.builderChordSourceText(curObj, keySpec), e.shiftKey);
+            } else {
+              this.auditionBuilderChord(curObj);
+              this.render();
+            }
+          };
+        }
+      };
+      renderGroup("Sec. V7", groups.secDom);
+      renderGroup("Sec. vii°7", groups.secDim);
+      renderGroup("Tritone", groups.tritone);
+      renderGroup("Borrowed", groups.borrowed);
+    } else if (this.builderTab === "related") {
+      const relRow = panel.createDiv({ cls: "cb-b-row" });
+      relRow.createSpan({ cls: "cb-b-label", text: "Modulate" });
+      for (const rk of getRelatedKeys(keySpec)) {
+        const same = rk.key.pc === keySpec.pc && rk.key.isMinor === keySpec.isMinor;
+        const wrap = relRow.createDiv({ cls: "cb-b-key-wrap" + (same ? " is-active" : "") });
+        const pick = wrap.createEl("button", {
+          cls: "cb-b-key-pick",
+          attr: { title: "Switch palette to " + formatKeyString(rk.key) },
+        });
+        pick.createSpan({ text: formatKeyString(rk.key) }).style.fontWeight = "600";
+        pick.createSpan({ cls: "cb-b-chip-sub", text: rk.rel });
+        pick.onclick = () => {
+          this.builderKey = { ...rk.key };
+          this.builderTab = "diatonic";
+          this.render();
+        };
+        const mod = wrap.createEl("button", {
+          cls: "cb-b-key-mod",
+          text: "+mod",
+          attr: { title: "Insert // mod: " + formatKeyString(rk.key) },
+        });
+        mod.onclick = () => {
+          this.builderKey = { ...rk.key };
+          this.insertModulation(rk.key);
+        };
+      }
+    }
+
+    // Quality Row
+    const qualRow = panel.createDiv({ cls: "cb-b-row" });
+    qualRow.createSpan({ cls: "cb-b-label", text: "Quality" });
+    for (const q of BUILDER_QUALITIES) {
+      const btn = qualRow.createEl("button", {
+        cls: "cb-b-chip" + (sel.baseQuality === q.id ? " is-active" : ""),
+        text: q.id ? formatQuality(q.id, qStyle) : "maj",
+      });
+      btn.onclick = () => {
+        this.builderSel = { ...sel, baseQuality: q.id, inversion: 0 };
+        this.auditionBuilderChord(this.builderChordObject(this.builderSel));
+        this.render();
+      };
+    }
+
+    // Extensions Row
+    const extRow = panel.createDiv({ cls: "cb-b-row" });
+    extRow.createSpan({ cls: "cb-b-label", text: "Extension" });
+    for (const ext of BUILDER_EXTENSIONS) {
+      const isOn = sel.ext === ext.id;
+      const btn = extRow.createEl("button", {
+        cls: "cb-b-chip" + (isOn ? " is-active" : ""),
+        text: ext.label,
+      });
+      btn.onclick = () => {
+        this.builderSel = { ...sel, ext: isOn ? null : ext.id };
+        this.auditionBuilderChord(this.builderChordObject(this.builderSel));
+        this.render();
+      };
+    }
+
+    // Alterations Row
+    const altRow = panel.createDiv({ cls: "cb-b-row" });
+    altRow.createSpan({ cls: "cb-b-label", text: "Alteration" });
+    for (const a of BUILDER_ALTERATIONS) {
+      const curAlts = Array.isArray(sel.alts) ? sel.alts : [];
+      const isOn = curAlts.includes(a);
+      const btn = altRow.createEl("button", {
+        cls: "cb-b-chip" + (isOn ? " is-active" : ""),
+        text: a.replace("b", "♭").replace("#", "♯"),
+      });
+      btn.onclick = () => {
+        let next;
+        if (a === "alt") next = isOn ? [] : ["alt"];
+        else {
+          const base = curAlts.filter((x) => x !== "alt");
+          next = isOn ? base.filter((x) => x !== a) : base.concat([a]);
+        }
+        this.builderSel = { ...sel, alts: next };
+        this.auditionBuilderChord(this.builderChordObject(this.builderSel));
+        this.render();
+      };
+    }
+
+    // Inversion & Slash Bass Row
+    const invRow = panel.createDiv({ cls: "cb-b-row" });
+    invRow.createSpan({ cls: "cb-b-label", text: "Inversion" });
+    const invNames = ["Root", "1st", "2nd", "3rd"];
+    for (let i = 0; i < Math.min(4, obj.tonePcs.length); i++) {
+      const bassNote = this.builderSpell(obj.tonePcs[i], keySpec);
+      const isOn = sel.customBassPc === null && (sel.inversion || 0) === i;
+      const btn = invRow.createEl("button", {
+        cls: "cb-b-chip" + (isOn ? " is-active" : ""),
+        text: i === 0 ? `Root (${bassNote})` : `${invNames[i]} (/${bassNote})`,
+      });
+      btn.onclick = () => {
+        this.builderSel = { ...sel, inversion: i, customBassPc: null };
+        this.auditionBuilderChord(this.builderChordObject(this.builderSel));
+        this.render();
+      };
+    }
+    const bassSel = invRow.createEl("select", { cls: "dropdown cb-b-select", attr: { "aria-label": "Custom slash bass note" } });
+    bassSel.createEl("option", { value: "", text: "Slash bass…" });
+    for (let pc = 0; pc < 12; pc++) {
+      bassSel.createEl("option", { value: String(pc), text: "/" + this.builderSpell(pc, keySpec) });
+    }
+    bassSel.value = sel.customBassPc !== null && sel.customBassPc !== undefined ? String(sel.customBassPc) : "";
+    bassSel.onchange = () => {
+      this.builderSel = { ...sel, customBassPc: bassSel.value === "" ? null : parseInt(bassSel.value) };
+      this.auditionBuilderChord(this.builderChordObject(this.builderSel));
+      this.render();
+    };
+  }
+
+  async insertChordToken(chord, inBar) {
     const lines = this.source.split("\n");
     const rowLines = this.allBars().map((b) => b.line);
     let t = this.target && this.allBars().find((b) => b.line === this.target.line && b.idx === this.target.bar) ? this.target : null;
@@ -963,33 +1720,149 @@ class ChordBlock extends MarkdownRenderChild {
         this.target = { line: t.line, bar: t.bar + 1 };
       }
     }
+    this.saveUi();
+    const ok = await this.writeSource(lines.join("\n"));
+    if (ok) {
+      this.source = lines.join("\n");
+      this.song = parseSource(this.source);
+      this.render();
+    }
+  }
+
+  async insertModulation(keySpec) {
+    const keyStr = formatKeyString(keySpec, true);
+    const lines = this.source.split("\n");
+    const t = this.target && this.allBars().find((b) => b.line === this.target.line && b.idx === this.target.bar) ? this.target : null;
+    if (!t) {
+      while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+      lines.push(`// mod: ${keyStr}`);
+      this.target = null;
+    } else {
+      const row = splitRow(lines[t.line]);
+      if (t.bar < row.bars.length - 1) {
+        const before = joinRow({ bars: row.bars.slice(0, t.bar + 1), suffix: "" });
+        const after = joinRow({ bars: row.bars.slice(t.bar + 1), suffix: row.suffix });
+        lines.splice(t.line, 1, before, `// mod: ${keyStr}`, after);
+        this.target = { line: t.line + 2, bar: 0 };
+      } else {
+        lines.splice(t.line + 1, 0, `// mod: ${keyStr}`);
+        this.target = null;
+      }
+    }
+    this.saveUi();
+    const ok = await this.writeSource(lines.join("\n"));
+    if (ok) {
+      this.source = lines.join("\n");
+      this.song = parseSource(this.source);
+      this.render();
+      new Notice(`Inserted modulation → ${formatKeyString(keySpec)}`);
+    }
+  }
+
+  async saveSongKey(keySpec) {
+    const keyStr = formatKeyString(keySpec, true);
+    const file = this.plugin.app.vault.getAbstractFileByPath(this.sourcePath);
+    if (!file) return;
+    await this.plugin.app.fileManager.processFrontMatter(file, (fm) => { fm.key = keyStr; });
+    this.key = keyStr;
+    this.builderKey = null;
+    new Notice(`Song key set to ${formatKeyString(keySpec)}`);
+    this.render();
+  }
+
+  async addChord(inBar) {
+    const f = this.found;
+    if (!f || f.single) return;
     this.notes = [];
     this.chosen = null;
     this.focusPiano = true;
-    this.saveUi();
-    await this.writeSource(lines.join("\n"));
+    await this.insertChordToken(f.text, inBar);
   }
 
-  async writeSource(next) {
-    const file = this.plugin.app.vault.getAbstractFileByPath(this.sourcePath);
-    if (!file) return;
-    const prev = this.source;
-    const hint = this.lineStart;
-    await this.plugin.app.vault.process(file, (data) => {
-      const lines = data.split("\n");
-      let best = null;
-      for (let i = 0; i < lines.length; i++) {
-        if (!/^\s*(`{3,}|~{3,})\s*(chords|acordes)\s*$/.test(lines[i])) continue;
-        const fence = lines[i].trim().match(/^(`+|~+)/)[1];
-        let j = i + 1;
-        while (j < lines.length && !lines[j].trim().startsWith(fence)) j++;
-        if (lines.slice(i + 1, j).join("\n") !== prev) continue;
-        if (!best || (hint != null && Math.abs(i - hint) < Math.abs(best.start - hint))) best = { start: i, end: j };
-      }
-      if (!best) return data;
-      lines.splice(best.start + 1, best.end - best.start - 1, ...next.split("\n"));
-      return lines.join("\n");
+  getUndoStack() {
+    if (!this.plugin.undoStacks) this.plugin.undoStacks = new Map();
+    const key = this.uiKey();
+    if (!this.plugin.undoStacks.has(key)) this.plugin.undoStacks.set(key, []);
+    return this.plugin.undoStacks.get(key);
+  }
+
+  pushUndo(prevSource, prevTarget) {
+    const stack = this.getUndoStack();
+    stack.push({
+      source: prevSource,
+      target: prevTarget ? { ...prevTarget } : null,
     });
+    if (stack.length > 50) stack.shift();
+  }
+
+  async undo() {
+    const stack = this.getUndoStack();
+    if (!stack.length) return;
+    const snap = stack.pop();
+    const ok = await this.writeSource(snap.source, { skipUndo: true });
+    if (ok) {
+      this.source = snap.source;
+      this.song = parseSource(this.source);
+      this.target = snap.target;
+      this.saveUi();
+      this.render();
+    } else {
+      stack.push(snap);
+    }
+  }
+
+  async writeSource(next, { skipUndo = false } = {}) {
+    const file = this.plugin.app.vault.getAbstractFileByPath(this.sourcePath);
+    if (!file) {
+      new Notice("Chord Bars: couldn't find the note file to update.");
+      return false;
+    }
+    const prevNorm = this.source.replace(/\r\n/g, "\n");
+    const nextNorm = next.replace(/\r\n/g, "\n");
+    const hint = this.lineStart;
+
+    const stripPrefix = (line, prefix) => {
+      if (!prefix) return line;
+      if (line.startsWith(prefix)) return line.slice(prefix.length);
+      const trimmed = prefix.replace(/[ \t]+$/, "");
+      if (trimmed && line.startsWith(trimmed)) return line.slice(trimmed.length).replace(/^[ \t]/, "");
+      return line;
+    };
+
+    let matched = false;
+    await this.plugin.app.vault.process(file, (data) => {
+      const eol = data.includes("\r\n") ? "\r\n" : "\n";
+      const lines = data.split(/\r?\n/);
+      let best = null;
+      let fallback = null;
+      for (let i = 0; i < lines.length; i++) {
+        const openMatch = lines[i].match(/^((?:[ \t]*>[ \t]?)*[ \t]*)(`{3,}|~{3,})\s*(chords|acordes)\s*$/i);
+        if (!openMatch) continue;
+        const prefix = openMatch[1];
+        const fence = openMatch[2];
+        let j = i + 1;
+        while (j < lines.length && !stripPrefix(lines[j], prefix).trim().startsWith(fence)) j++;
+        const body = lines.slice(i + 1, j).map((l) => stripPrefix(l, prefix)).join("\n");
+        if (body === prevNorm) {
+          if (!best || (hint != null && Math.abs(i - hint) < Math.abs(best.start - hint))) best = { start: i, end: j, prefix };
+        } else if (body.trim() === prevNorm.trim()) {
+          if (!fallback || (hint != null && Math.abs(i - hint) < Math.abs(fallback.start - hint))) fallback = { start: i, end: j, prefix };
+        }
+      }
+      const target = best || fallback;
+      if (!target) return data;
+      matched = true;
+      const blankPrefix = target.prefix.replace(/[ \t]+$/, "");
+      const replacement = nextNorm.split("\n").map((l) => (l === "" ? blankPrefix : target.prefix + l));
+      lines.splice(target.start + 1, target.end - target.start - 1, ...replacement);
+      return lines.join(eol);
+    });
+    if (!matched) {
+      new Notice("Chord Bars: couldn't match this chord block in the note.");
+    } else if (!skipUndo && prevNorm !== nextNorm) {
+      this.pushUndo(prevNorm, this.target);
+    }
+    return matched;
   }
 
   // ---- audio ----
@@ -1325,8 +2198,10 @@ module.exports = class ChordBarsPlugin extends Plugin {
     );
     this.ksCache = new Map();
     this.ui = new Map();
+    this.undoStacks = new Map();
     this.blocks = new Set();
     this.addSettingTab(new ChordBarsSettingTab(this.app, this));
+    this.injectStyles();
     if (SAMPLE_SETS[this.settings.instrument]) this.app.workspace.onLayoutReady(() => this.loadSamples(this.settings.instrument));
     navigator.keyboard?.getLayoutMap?.().then((m) => (this.layout = m)).catch(() => {});
     const proc = (source, el, ctx) =>
@@ -1335,7 +2210,18 @@ module.exports = class ChordBarsPlugin extends Plugin {
     this.registerMarkdownCodeBlockProcessor("acordes", proc);
   }
 
-  onunload() { this.ctx?.close(); }
+  injectStyles() {
+    if (document.getElementById("chord-bars-builder-styles")) return;
+    const style = document.createElement("style");
+    style.id = "chord-bars-builder-styles";
+    style.textContent = BUILDER_CSS;
+    document.head.appendChild(style);
+  }
+
+  onunload() {
+    document.getElementById("chord-bars-builder-styles")?.remove();
+    this.ctx?.close();
+  }
 
   openSettings() {
     this.app.setting?.open();
